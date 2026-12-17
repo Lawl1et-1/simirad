@@ -146,6 +146,10 @@ embedding:
       name: hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224
     resnet50:
       kind: torchvision_resnet50   # ImageNet baseline
+    biomedclip_ft:                 # BiomedCLIP, last 2 blocks + head fine-tuned on ONE source (simirad-finetune)
+      kind: open_clip_ft
+      name: hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224
+      weights: data/models/biomedclip_ft_nih_cxr14_bce.pt   # selected on NIH validation mAP (see the .json logs)
 
 index:
   type: flat                # flat (exact, IndexFlatIP) | hnsw (approximate)

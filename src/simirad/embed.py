@@ -148,7 +148,21 @@ def get_encoder(model_key: str, cfg: Config, device: str | None = None) -> Encod
         return BiomedCLIPEncoder(spec["name"], device=device, fp16=emb.get("fp16", False))
     if spec["kind"] == "torchvision_resnet50":
         return ResNet50Encoder(device=device, fp16=emb.get("fp16", False))
+    if spec["kind"] == "open_clip_ft":  # BiomedCLIP + weights from simirad-finetune
+        weights = finetuned_weights(cfg, model_key)
+        if not weights.exists():
+            raise SystemExit(f"{weights} not found: run simirad-finetune first")
+        enc = BiomedCLIPEncoder(spec["name"], device=device, fp16=emb.get("fp16", False))
+        enc.visual.load_state_dict(torch.load(weights, map_location=device))
+        enc.visual.eval()
+        enc.name = model_key
+        return enc
     raise ValueError(f"Unknown encoder kind {spec['kind']}")
+
+
+def finetuned_weights(cfg: Config, model_key: str) -> Path:
+    p = Path(cfg["embedding"]["models"][model_key]["weights"])
+    return p if p.is_absolute() else cfg.root / p
 
 
 def embedding_path(cfg: Config, model_key: str, name: str, role: str) -> Path:
@@ -174,6 +188,10 @@ def main(argv: list[str] | None = None) -> None:
     store_dir = cfg.path("store_dir")
     keys = list(cfg["embedding"]["models"]) if args.model == "all" else [args.model]
     for key in keys:
+        spec = cfg["embedding"]["models"][key]
+        if spec["kind"] == "open_clip_ft" and not finetuned_weights(cfg, key).exists():
+            print(f"[embed] {key}: skipped (no fine-tuned weights yet; run simirad-finetune)")
+            continue
         encoder = None
         for ds_cfg in dataset_entries(cfg, args.only):  # disabled datasets only when named with --only
             for role in ROLES:

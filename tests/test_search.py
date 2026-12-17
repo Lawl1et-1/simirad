@@ -118,3 +118,14 @@ def test_paired_bootstrap():
     noise = rng.normal(0, 1, 500)
     mean, lo, hi = paired_bootstrap(noise, np.zeros(500))
     assert lo < 0 < hi  # pure noise: the CI covers 0
+
+
+def test_cluster_bootstrap_widens_ci_for_correlated_queries():
+    from simirad.crosseval import cluster_bootstrap
+
+    rng = np.random.default_rng(0)
+    patient_effect = np.repeat(rng.normal(0, 1, 20), 50)            # 20 patients x 50 near-identical images
+    d = patient_effect + rng.normal(0, 0.1, 1000)
+    _, lo_i, hi_i = cluster_bootstrap(d, np.zeros(1000), np.arange(1000))           # treats images as independent
+    _, lo_c, hi_c = cluster_bootstrap(d, np.zeros(1000), np.repeat(np.arange(20), 50))
+    assert (hi_c - lo_c) > 4 * (hi_i - lo_i)
