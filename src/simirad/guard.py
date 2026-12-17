@@ -104,8 +104,9 @@ class Outcome:
     results: pd.DataFrame       # results kept (empty unless status == "ok")
     type_score: float
     best_score: float | None
-    dropped: int
+    dropped: int                # of the k most similar images: below their archive's threshold, hidden
     message: str
+    left_out: int = 0           # of the k most similar images: above threshold, left out as repeats (diversified)
 
 
 def diversify(res: pd.DataFrame, index, k: int, dup_threshold: float = 0.995) -> pd.DataFrame:
@@ -142,30 +143,34 @@ def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=
     if res.empty:
         return Outcome("no_match", empty, ts, None, 0, "**No similar exam found.** No archived exam matches these filters.")
     thr = res["dataset"].map(guard.sim_threshold).astype(float)
-    keep = res[res["score"].astype(float) >= thr.to_numpy()].copy()
+    above = res["score"].astype(float).to_numpy() >= thr.to_numpy()
+    keep = res[above].copy()
     if keep.empty:
         top = res.iloc[0]
         msg = (f"**No similar exam found.** The closest exam in the selected archive scores {float(top['score']):.3f}, "
                f"below the calibrated similarity threshold of {guard.sim_threshold(top['dataset']):.3f} for "
                f"{top['dataset']}. No results are shown.")
         return Outcome("no_match", empty, ts, float(top["score"]), len(res), msg)
-    merged = 0
-    if diversified:
-        before = len(keep)
-        top_k_plain = keep.head(k)
-        keep = diversify(keep, index, k)
-        merged = int((top_k_plain.shape[0]) - len(set(top_k_plain.index) & set(keep.index))) if before else 0
-        dropped = max(0, min(k, len(res)) - len(keep) - merged)
-    else:
-        keep = keep.head(k)
-        dropped = len(res) - len(keep)
+    # Accounting against the plain top-k (the k most similar images, before threshold and diversification):
+    # each of them is shown, hidden (below its archive's threshold) or left out (a repeat of a patient shown).
+    plain = res.head(k)
+    plain_above = set(plain.index[above[:len(plain)]])
+    hidden = len(plain) - len(plain_above)
+    keep = diversify(keep, index, k) if diversified else keep.head(k)
+    left_out = len(plain_above - set(keep.index))        # diversify examines every above-threshold top-k row
+    continued = len(set(keep.index) - set(plain.index))  # shown results ranked below the plain top-k
     keep["rank"] = np.arange(1, len(keep) + 1)
+    n = len(plain)
     parts = []
-    if dropped:
-        parts.append(f"{dropped} weaker match{'es' if dropped > 1 else ''} below the similarity threshold "
-                     f"{'were' if dropped > 1 else 'was'} hidden.")
-    if merged:
-        parts.append(f"{merged} more image{'s' if merged > 1 else ''} of patients already shown (or near-duplicates) "
-                     f"{'were' if merged > 1 else 'was'} left out (one result per patient).")
+    if hidden:
+        parts.append(f"{hidden} of the {n} most similar images {'is' if hidden == 1 else 'are'} below the similarity "
+                     f"threshold of {'its' if hidden == 1 else 'their'} archive and hidden.")
+    if left_out:
+        parts.append(f"{left_out} of the {n} most similar images "
+                     + ("is another image of a patient already in the list (or a near-duplicate) and was"
+                        if left_out == 1 else
+                        "are other images of patients already in the list (or near-duplicates) and were")
+                     + " left out (one result per patient)"
+                     + ("; the list continues with the next most similar exams." if continued else "."))
     msg = " ".join(parts)
-    return Outcome("ok", keep.reset_index(drop=True), ts, float(res.iloc[0]["score"]), dropped, msg)
+    return Outcome("ok", keep.reset_index(drop=True), ts, float(res.iloc[0]["score"]), hidden, msg, left_out)

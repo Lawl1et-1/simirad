@@ -121,3 +121,43 @@ def test_diversify_keeps_one_result_per_patient(world):
     assert div.results["patient_id"].nunique() == 8                         # one image per patient
     assert plain.results["patient_id"].nunique() < 8                        # without it, patients repeat
     assert list(div.results["rank"]) == list(range(1, 9)) and "one result per patient" in div.message
+
+
+def _plain_accounting(idx, guard, q, k, out):
+    """Classify each of the k most similar images (plain search) as shown / hidden / left out."""
+    plain = idx.search(q, k=k)
+    shown = set(out.results["item_id"])
+    below = plain["score"].to_numpy() < plain["dataset"].map(guard.sim_threshold).to_numpy()
+    hidden = int(below.sum())
+    left_out = int(sum(1 for b, it in zip(below, plain["item_id"]) if not b and it not in shown))
+    return plain, hidden, left_out, shown
+
+
+def test_diversified_counts_are_exact(world):
+    idx, guard, (ca, cb, cood), rng = world
+    idx.meta["patient_id"] = [f"p{i // 4}" for i in range(len(idx.meta))]  # 4 images per patient
+    q = _cluster(ca, 1, 0.12, rng)[0]
+    lenient = Guard(**{**guard.__dict__, "sim_thresholds": {"a": -1.0, "b": -1.0}})
+    out = guarded_search(idx, lenient, q, k=8, diversified=True)
+    plain, hidden, left_out, shown = _plain_accounting(idx, lenient, q, 8, out)
+    assert hidden == 0 and out.dropped == 0 and left_out > 0
+    assert out.left_out == left_out                                    # exact, not an estimate
+    assert len(shown & set(plain["item_id"])) + left_out == 8          # every top-8 image accounted for
+    assert f"{left_out} of the 8 most similar images" in out.message and "left out" in out.message
+    assert "replaced" not in out.message and "continues with the next most similar exams" in out.message
+
+
+def test_hidden_and_left_out_counted_separately(world):
+    idx, guard, (ca, cb, cood), rng = world
+    idx.meta["patient_id"] = [f"p{i // 4}" for i in range(len(idx.meta))]
+    q = _cluster(ca, 1, 0.12, rng)[0]
+    plain = idx.search(q, k=10)
+    cut = float(plain["score"].iloc[5])                                 # ranks 7..10 fall below the threshold
+    mixed = Guard(**{**guard.__dict__, "sim_thresholds": {"a": cut, "b": cut}})
+    out = guarded_search(idx, mixed, q, k=10, diversified=True)
+    _, hidden, left_out, shown = _plain_accounting(idx, mixed, q, 10, out)
+    assert out.dropped == hidden == 4 and out.left_out == left_out
+    assert len(shown) + hidden + left_out == 10                        # nothing below the threshold is shown
+    assert "4 of the 10 most similar images are below the similarity threshold" in out.message
+    no_div = guarded_search(idx, mixed, q, k=10)
+    assert no_div.left_out == 0 and no_div.dropped == 4 and len(no_div.results) == 6
