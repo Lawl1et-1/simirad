@@ -108,3 +108,16 @@ def test_guard_file_round_trip_and_stale_index(world, tmp_path):
     idx.add(_cluster(ca, 1, 0.1, rng), idx.meta.iloc[:1].assign(item_id="new"))
     assert not loaded.matches(idx)                      # archive changed -> calibration no longer valid
     assert guard.sim_threshold("unknown") == max(guard.sim_thresholds.values())  # strictest fallback
+
+
+def test_diversify_keeps_one_result_per_patient(world):
+    idx, guard, (ca, cb, cood), rng = world
+    idx.meta["patient_id"] = [f"p{i // 4}" for i in range(len(idx.meta))]  # 4 images per patient
+    q = _cluster(ca, 1, 0.12, rng)[0]
+    lenient = Guard(**{**guard.__dict__, "sim_thresholds": {"a": -1.0, "b": -1.0}})  # isolate diversification
+    plain = guarded_search(idx, lenient, q, k=8)
+    div = guarded_search(idx, lenient, q, k=8, diversified=True)
+    assert div.status == "ok" and len(div.results) == 8
+    assert div.results["patient_id"].nunique() == 8                         # one image per patient
+    assert plain.results["patient_id"].nunique() < 8                        # without it, patients repeat
+    assert list(div.results["rank"]) == list(range(1, 9)) and "one result per patient" in div.message

@@ -108,9 +108,28 @@ class Outcome:
     message: str
 
 
+def diversify(res: pd.DataFrame, index, k: int, dup_threshold: float = 0.995) -> pd.DataFrame:
+    """Keep the best result per patient (else study, else image) and drop near-duplicates (cosine >= threshold
+    to an already kept result), so one patient's follow-ups or frontal+lateral pair do not fill the top-k."""
+    kept, seen, vecs = [], set(), []
+    for i, r in res.iterrows():
+        g = next((str(r[c]) for c in ("patient_id", "study_id", "item_id") if c in r and str(r[c])), str(i))
+        if g in seen:
+            continue
+        v = index.index.reconstruct(int(r["index_id"]))
+        if vecs and max(float(v @ u) for u in vecs) >= dup_threshold:
+            continue
+        kept.append(i)
+        seen.add(g)
+        vecs.append(v)
+        if len(kept) == k:
+            break
+    return res.loc[kept]
+
+
 def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=None, labels=None,
-                   findings=None) -> Outcome:
-    """Image-type check, then search, then the per-archive similarity threshold."""
+                   findings=None, diversified: bool = False) -> Outcome:
+    """Image-type check, then search, then the per-archive similarity threshold (then one result per patient)."""
     ts = float(knn_type_scores(index, query, guard.k)[0])
     empty = index.meta.iloc[0:0]
     if ts < guard.type_threshold:
@@ -118,7 +137,8 @@ def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=
                f"image does not look like one: its mean similarity to the {guard.k} closest archive images is "
                f"{ts:.3f}, below the calibrated minimum of {guard.type_threshold:.3f}. No results are shown.")
         return Outcome("unsupported", empty, ts, None, 0, msg)
-    res = index.search(query, k=k, labels=labels or None, datasets=datasets or None, findings=findings or None)
+    n_cand = min(len(index), max(5 * k, 50)) if diversified else k
+    res = index.search(query, k=n_cand, labels=labels or None, datasets=datasets or None, findings=findings or None)
     if res.empty:
         return Outcome("no_match", empty, ts, None, 0, "**No similar exam found.** No archived exam matches these filters.")
     thr = res["dataset"].map(guard.sim_threshold).astype(float)
@@ -129,8 +149,23 @@ def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=
                f"below the calibrated similarity threshold of {guard.sim_threshold(top['dataset']):.3f} for "
                f"{top['dataset']}. No results are shown.")
         return Outcome("no_match", empty, ts, float(top["score"]), len(res), msg)
+    merged = 0
+    if diversified:
+        before = len(keep)
+        top_k_plain = keep.head(k)
+        keep = diversify(keep, index, k)
+        merged = int((top_k_plain.shape[0]) - len(set(top_k_plain.index) & set(keep.index))) if before else 0
+        dropped = max(0, min(k, len(res)) - len(keep) - merged)
+    else:
+        keep = keep.head(k)
+        dropped = len(res) - len(keep)
     keep["rank"] = np.arange(1, len(keep) + 1)
-    dropped = len(res) - len(keep)
-    msg = "" if not dropped else (f"{dropped} weaker match{'es' if dropped > 1 else ''} below the similarity threshold "
-                                  f"{'were' if dropped > 1 else 'was'} hidden.")
+    parts = []
+    if dropped:
+        parts.append(f"{dropped} weaker match{'es' if dropped > 1 else ''} below the similarity threshold "
+                     f"{'were' if dropped > 1 else 'was'} hidden.")
+    if merged:
+        parts.append(f"{merged} more image{'s' if merged > 1 else ''} of patients already shown (or near-duplicates) "
+                     f"{'were' if merged > 1 else 'was'} left out (one result per patient).")
+    msg = " ".join(parts)
     return Outcome("ok", keep.reset_index(drop=True), ts, float(res.iloc[0]["score"]), dropped, msg)

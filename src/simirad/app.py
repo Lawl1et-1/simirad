@@ -153,11 +153,13 @@ class SimiRadService:
         # same preprocessing as the archive: aspect-preserving letterbox to a square, then the encoder
         return self.encoder.encode([letterbox(image, self.image_size)])[0]
 
-    def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None, findings=None) -> Outcome:
+    def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None, findings=None,
+            diversified: bool = True) -> Outcome:
         """Encode, then (unless the guard is off) image-type check + search + similarity threshold."""
         q = self.encode_query(image)
         if self.guard is not None:
-            return guarded_search(self.index, self.guard, q, int(k), datasets or None, labels or None, findings or None)
+            return guarded_search(self.index, self.guard, q, int(k), datasets or None, labels or None, findings or None,
+                                  diversified)
         res = self.index.search(q, k=int(k), labels=labels or None, datasets=datasets or None, findings=findings or None)
         if res.empty:
             return Outcome("no_match", res, float("nan"), None, 0,
@@ -192,9 +194,10 @@ def _read_query(image, dicom_file) -> Image.Image | None:
     return image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image))
 
 
-def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None):
+def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None,
+            diversified: bool = True):
     """(summary markdown, cards html, gallery items, metadata table) for one query."""
-    out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings)
+    out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified)
     if out.status != "ok":
         return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
     res = out.results
@@ -227,6 +230,8 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
                 labels = gr.Dropdown(service.finding_choices(default_datasets), value=[], multiselect=True,
                                      label="Finding (optional, empty = all; results having any selected finding)")
                 k = gr.Slider(1, 20, value=default_k, step=1, label="Top-k")
+                diverse = gr.Checkbox(value=True, label="One result per patient (no follow-ups or near-duplicates "
+                                                        "of the same patient filling the list)")
                 btn = gr.Button("Find similar exams", variant="primary")
                 if examples:
                     gr.Examples(examples=[[p] for p in examples], inputs=[image],
@@ -244,14 +249,14 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
         def on_datasets(ds):
             return gr.Dropdown(choices=service.finding_choices(ds), value=[])
 
-        def on_search(img, dcm, ds, lb, topk):
+        def on_search(img, dcm, ds, lb, topk, div):
             query = _read_query(img, dcm)
             if query is None:
                 raise gr.Error("Upload a query image or a DICOM file first.")
-            return respond(service, query, topk, ds, None, lb)
+            return respond(service, query, topk, ds, None, lb, div)
 
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
-        btn.click(on_search, inputs=[image, dicom, datasets, labels, k], outputs=[summary, cards, gallery, table])
+        btn.click(on_search, inputs=[image, dicom, datasets, labels, k, diverse], outputs=[summary, cards, gallery, table])
     return demo
 
 
