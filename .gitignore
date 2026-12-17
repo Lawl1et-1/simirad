@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+
+# Data, caches, artifacts (never commit images or patient data)
+data/
+indexes/
+*.npy
+*.npz
+*.faiss
+*.dcm
+.gradio/
+

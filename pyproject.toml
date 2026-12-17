@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "simirad"
+version = "0.1.0"
+description = "SimiRad: find similar past exams. Content-based medical image retrieval research demo (BiomedCLIP + FAISS)."
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+license = { file = "LICENSE" }
+dependencies = [
+    "torch>=2.6",
+    "torchvision>=0.21",
+    "open_clip_torch>=2.64",
+    "transformers>=4.40",
+    "faiss-cpu>=1.8",
+    "numpy>=1.26",
+    "pandas>=2.1",
+    "pyarrow>=15",
+    "medmnist>=3.0",
+    "pydicom>=2.4",
+    "pillow>=10",
+    "pyyaml>=6",
+    "matplotlib>=3.8",
+    "tqdm>=4.66",
+    "gradio>=4.40",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+simirad-prepare = "simirad.prepare:main"
+simirad-embed = "simirad.embed:main"
+simirad-index = "simirad.index:main"
+simirad-eval = "simirad.evaluate:main"
+simirad-app = "simirad.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
