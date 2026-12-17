@@ -18,56 +18,91 @@ paths:
   index_dir: indexes
   results_dir: results
 
-# Each source yields an "archive" split (indexed) and a "query" split (held out: eval / app examples).
-# max_* subsample with the global seed; null = use everything.
-# benchmark: false keeps a source out of the P@k / mAP tables (MedMNIST is the quantitative benchmark).
+# Each source yields an "archive" split (indexed), a "query" split (held-out test: eval, app examples) and a
+# "val" split (held-out, used ONLY to calibrate the guard thresholds). max_* subsample with the global seed.
+#   enabled: false   skip it everywhere unless named explicitly (simirad-prepare/embed --only <name>)
+#   index: false     never put it in the app's archive
+#   benchmark: main  radiology benchmark (main results); extra = optional NON-radiology benchmark; false = none
+#   modality:        what the images are; the app names it when it refuses an unsupported image
 datasets:
   - name: chestmnist
     type: medmnist
     flag: chestmnist
     size: 224
+    modality: chest X-ray
     archive_split: train
     query_split: test
+    val_split: val
     max_archive: 20000
     max_queries: 1000
+    max_val: 1000
   - name: pneumoniamnist
     type: medmnist
     flag: pneumoniamnist
     size: 224
+    modality: chest X-ray
     archive_split: train
     query_split: test
+    val_split: val
     max_archive: null
     max_queries: null
-  - name: dermamnist
-    type: medmnist
-    flag: dermamnist
-    size: 224
-    archive_split: train
-    query_split: test
-    max_archive: null
-    max_queries: 1000
+    max_val: null
   # Realistic demo archive: chest X-rays WITH their real (de-identified) radiology reports.
   # Open-i / NLM, public, no login, CC BY-NC-ND 4.0. Downloaded, checksum-verified and converted
   # automatically by simirad-prepare (or simirad-fetch-iu). Labels (normal/abnormal from the reports'
   # MeSH tags) are only used for filtering, not for benchmarking.
   - name: iu_xray
     type: iu_xray
+    modality: chest X-ray
     query_fraction: 0.05      # whole studies held out (frontal + lateral never split): app examples
+    val_fraction: 0.05        # another 5% of studies: guard calibration only
     max_archive: null
     max_queries: null
+    max_val: null
     benchmark: false
+  # Optional extra benchmark, NOT radiology (dermoscopy photographs of skin lesions). Off by default, never in
+  # the archive. To run it: simirad-prepare --only dermamnist && simirad-embed --only dermamnist && simirad-eval --extra
+  - name: dermamnist
+    type: medmnist
+    flag: dermamnist
+    size: 224
+    modality: dermoscopy (non-radiology)
+    archive_split: train
+    query_split: test
+    max_archive: null
+    max_queries: 1000
+    enabled: false
+    index: false
+    benchmark: extra
   # Plug in a local archive (PNG/JPG/DICOM). Layout: root/<label>/<files> or a labels.csv
   # with columns path,label[,report][,split] plus any metadata (e.g. study_id, findings, impression).
-  # DICOM files are anonymized on load. Images are letterboxed (aspect ratio kept).
+  # split values: archive|query|val (or train|test|val). DICOM files are anonymized on load.
+  # Images are letterboxed (aspect ratio kept).
   # - name: local_archive
   #   type: folder
   #   root: D:/path/to/archive
+  #   modality: chest X-ray
   #   labels_csv: null
-  #   query_fraction: 0.1
+  #   query_fraction: 0.05
+  #   val_fraction: 0.05      # needed to calibrate this archive's similarity threshold
   #   group_by: study_id      # keep all images of a study in the same split
   #   benchmark: false
   #   max_archive: null
   #   max_queries: null
+
+# Query guard (simirad-calibrate): refuse instead of showing irrelevant results.
+guard:
+  alpha: 0.01               # calibration target: wrongly refuse at most ~1% of genuine validation queries
+  type_check_k: 10          # image-type check: mean cosine to the k nearest images of the whole archive
+  # Out-of-type image sets, used ONLY to measure how often the guard refuses them (never indexed, never
+  # used to set a threshold). MedMNIST test splits, MD5-verified; flag_size picks the download.
+  ood_sets:
+    - {name: dermoscopy, flag: dermamnist, size: 224, max: 1000}
+    - {name: breast_ultrasound, flag: breastmnist, size: 224, max: null}
+    - {name: fundus_photo, flag: retinamnist, size: 224, max: null}
+    - {name: abdominal_ct, flag: organamnist, size: 64, max: 1000}
+    - {name: retinal_oct, flag: octmnist, size: 64, max: 1000}
+    - {name: blood_microscopy, flag: bloodmnist, size: 64, max: 1000}
 
 embedding:
   image_size: 224

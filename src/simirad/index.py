@@ -19,7 +19,7 @@ import faiss
 import numpy as np
 import pandas as pd
 
-from .config import Config, load_config
+from .config import Config, indexed_datasets, load_config
 
 
 class SimiIndex:
@@ -130,17 +130,15 @@ def index_dir(cfg: Config, model: str, index_type: str) -> Path:
 
 def build_index(cfg: Config, model: str, index_type: str | None = None, role: str = "archive",
                 only: list[str] | None = None) -> SimiIndex:
-    """Build an index over all configured datasets' archive embeddings for `model`."""
+    """Build an index over the archive embeddings of the indexed datasets (enabled, `index` not false)."""
     from .data import store_paths
     from .embed import load_embeddings
 
     index_type = index_type or cfg["index"]["type"]
     h = cfg["index"]["hnsw"]
     idx = None
-    for ds_cfg in cfg["datasets"]:
+    for ds_cfg in indexed_datasets(cfg, only):
         name = ds_cfg["name"]
-        if only and name not in only:
-            continue
         emb = load_embeddings(cfg, model, name, role)
         meta = pd.read_parquet(store_paths(cfg.path("store_dir"), name, role)[1])
         meta["store"] = f"{name}_{role}"

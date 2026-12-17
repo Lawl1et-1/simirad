@@ -10,8 +10,9 @@ for them"). **It never diagnoses.** The reports belong to other, archived patien
 
 Two kinds of data, for two jobs:
 
-* **MedMNIST v2** (ChestMNIST, PneumoniaMNIST, DermaMNIST) is the **quantitative benchmark**: its labels are
-  reliable ground truth for precision@k and mAP, but it has no clinical text.
+* **MedMNIST v2** (ChestMNIST, PneumoniaMNIST) is the **quantitative benchmark**: its labels are reliable
+  ground truth for precision@k and mAP, but it has no clinical text. (DermaMNIST, dermoscopy, is not radiology:
+  it is only an optional extra benchmark, off by default and never in the archive.)
 * **IU X-Ray** (Indiana University chest X-rays, Open-i) is the **realistic demo archive**: 7,470 chest
   X-rays, each with its real, de-identified radiology report. That image + report pairing is what SimiRad
   would index from an imaging center's own archive.
@@ -37,7 +38,8 @@ image ──► BiomedCLIP image encoder (ViT-B/16, 512-d) ──► L2-normaliz
 | Baseline | ImageNet ResNet50 (torchvision `IMAGENET1K_V2`), 2048-d pooled features, L2-normalized |
 | Index | FAISS `IndexFlatIP` (exact, default) or `IndexHNSWFlat` (approximate), saved to disk with a parquet metadata table |
 | UI | Gradio app "SimiRad": upload a PNG/JPG (or DICOM), get top-k **result cards**, each retrieved image next to its report, plus filters by archive and label, a zoomable image viewer and a metadata table |
-| Benchmark data | MedMNIST v2 at 224 px (ChestMNIST, PneumoniaMNIST, DermaMNIST), no login |
+| Guard | Refuses unsupported image types and weak matches ("Unsupported image type" / "No similar exam found"); thresholds calibrated on validation splits |
+| Benchmark data | MedMNIST v2 at 224 px (ChestMNIST, PneumoniaMNIST), no login. DermaMNIST: optional, non-radiology |
 | Demo archive | IU X-Ray (Open-i, NLM): chest X-rays + de-identified reports, no login, checksum-verified |
 | Your archive | Any PNG/JPG/DICOM folder + optional CSV of reports (same format as IU X-Ray), see below |
 
@@ -73,11 +75,12 @@ Public download, no login.
 
 | | Studies | Images |
 |---|---|---|
-| Archive (indexed, shown in the app) | 3,683 | 7,142 |
+| Archive (indexed, shown in the app) | 3,472 | 6,732 |
+| Held-out validation (guard calibration only) | 211 | 410 |
 | Held-out queries (app examples) | 168 | 328 |
 
 Whole studies are held out (a seeded hash of the study id), so a study's frontal and lateral views are never
-split between archive and queries. The label is `normal` / `abnormal` / `not indexed`, derived from the
+split between archive, validation and queries. The label is `normal` / `abnormal` / `not indexed`, derived from the
 report's MeSH tags. It is **only used for filtering** in the app (4,602 abnormal, 2,696 normal and 172
 not-indexed images), never for benchmarking. Images are letterboxed to 224 px for the encoder (aspect ratio
 kept, nothing cropped), and the app displays the original PNG.
@@ -88,6 +91,52 @@ not a validation set, and SimiRad makes **no claim of large-scale or clinical va
 **Licence.** CC BY-NC-ND 4.0 (attribution, **non-commercial**, no derivatives). The images and reports are
 downloaded by each user and are not redistributed in this repo, except for the downscaled screenshot in this
 README (attribution below the image).
+
+## Guard: "Unsupported image type" and "No similar exam found"
+
+A query that is not a chest X-ray, or that has no genuinely similar exam in the selected archive, should get
+no results at all, not a list of weak matches presented as relevant. Uploading a dermoscopy photo used to
+return chest X-rays with similarity ~0.55. Now every query passes two checks on its BiomedCLIP embedding first:
+
+1. **Image-type check.** The mean cosine similarity of the query to its 10 nearest images in the whole
+   archive (k-nearest-neighbour out-of-distribution detection, Sun et al., ICML 2022). Below the threshold the app
+   answers **"Unsupported image type"** and names the image types the archive holds.
+2. **Similarity threshold, per archive.** Results below their archive's threshold are hidden. When none is left
+   the app answers **"No similar exam found"** and gives the best score and the threshold.
+
+**Calibration (`simirad-calibrate`) uses only the held-out validation splits**, never test queries. Each
+threshold is the split-conformal alpha-quantile (alpha = 0.01): a genuine query like the validation
+images is wrongly refused with probability at most ~1%. The image-type threshold is the lowest
+per-archive value (0.8831). Each check targets at most alpha wrong refusals, so together they wrongly refuse at most ~2 alpha.
+
+| Archive | Validation images | Image-type threshold (this archive) | Similarity threshold |
+|---|---|---|---|
+| chestmnist | 1,000 | 0.9065 | 0.9215 |
+| pneumoniamnist | 524 | 0.8940 | 0.9111 |
+| iu_xray | 410 | 0.8831 | 0.8962 |
+
+**Held-out test, genuine chest X-ray queries** (top-5, archive filter = the query's own archive):
+
+| Query set | n | Passed type check | Answered (>= 1 result) | Results kept of 5 |
+|---|---|---|---|---|
+| chestmnist test queries | 1,000 | 0.999 | 0.988 | 4.88 |
+| pneumoniamnist test queries | 624 | 0.998 | 0.998 | 4.98 |
+| iu_xray test queries | 328 | 0.997 | 0.997 | 4.98 |
+
+**Images the archive does not support** (MedMNIST test splits, MD5-verified; never used to set a threshold):
+
+| Image type | n | Refused | AUROC (type score) | Refused by IU similarity threshold alone |
+|---|---|---|---|---|
+| dermoscopy (dermamnist 224 px) | 1,000 | 1.000 | 0.9995 | 1.000 |
+| breast ultrasound (breastmnist 224 px) | 156 | 1.000 | 0.9995 | 1.000 |
+| blood microscopy (bloodmnist 64 px) | 1,000 | 1.000 | 0.9995 | 1.000 |
+
+Single-image spot checks (a photo of a person, a brain MRI slice, a logo, a blank image, random noise) and the
+figure below are in [`results/guard.md`](results/guard.md). The thresholds are stored next to the index
+(`guard.json`, with a fingerprint of the archive) and the app refuses to start if they do not match the
+current index. Re-run `simirad-calibrate` after every `simirad-index`.
+
+![Guard calibration: validation (blue) sets the thresholds; held-out test (green) and unsupported image types (red)](results/guard_scores.png)
 
 ## Setup
 
@@ -120,8 +169,9 @@ simirad-prepare                  # download MedMNIST + IU X-Ray, verify, write m
 simirad-embed                    # embed archive + query splits with BiomedCLIP and ResNet50 -> .npy cache
 simirad-index                    # build the FAISS index (default: BiomedCLIP, flat) -> indexes/biomedclip_flat/
 simirad-index --type hnsw        # optional approximate index
+simirad-calibrate                # guard thresholds from the validation splits -> indexes/<model>_<type>/guard.json
 simirad-eval                     # MedMNIST benchmark: P@1/5/10, mAP, CIs, combined index, figure -> results/
-simirad-app                      # http://127.0.0.1:7860
+simirad-app                      # http://127.0.0.1:7860 (refuses to start without a matching guard.json)
 simirad-fetch-iu                 # optional: only download + verify + convert IU X-Ray (--verify-only to re-check)
 ```
 
@@ -201,8 +251,7 @@ normal/abnormal tags are too coarse to serve as retrieval ground truth).
 that dataset's **train** split (the archive). A retrieved exam is relevant if its label equals the query's
 label. P@k is the share of relevant exams in the top *k*. mAP is computed over the full ranking of the
 archive. **Chance** is what a random ranking would score given the label frequencies. ChestMNIST is
-subsampled to 20,000 archive and 1,000 query images, DermaMNIST to 1,000 queries, and PneumoniaMNIST uses
-all of its images (seed 42). Exact search with both models' L2-normalized embeddings.
+subsampled to 20,000 archive and 1,000 query images and PneumoniaMNIST uses all of its images (seed 42). Exact search with both models' L2-normalized embeddings.
 Full tables: [`results/results.md`](results/results.md).
 
 | Dataset (archive / queries / labels) | Model | P@1 | P@5 | P@10 | mAP |
@@ -213,12 +262,9 @@ Full tables: [`results/results.md`](results/results.md).
 | **PneumoniaMNIST** (4,708 / 624 / 2) | chance | 0.561 | 0.561 | 0.561 | 0.561 |
 | | ResNet50 (ImageNet) | 0.840 | 0.842 | 0.834 | 0.698 |
 | | **BiomedCLIP** | **0.897** | **0.896** | **0.891** | **0.743** |
-| **DermaMNIST** (7,007 / 1,000 / 7) | chance | 0.484 | 0.484 | 0.484 | 0.484 |
-| | ResNet50 (ImageNet) | 0.756 | 0.686 | 0.670 | 0.533 |
-| | **BiomedCLIP** | **0.789** | **0.724** | **0.706** | **0.575** |
-| **Macro mean** | chance | 0.449 | 0.449 | 0.449 | 0.449 |
-| | ResNet50 (ImageNet) | 0.654 | 0.628 | 0.619 | 0.519 |
-| | **BiomedCLIP** | **0.684** | **0.657** | **0.651** | **0.557** |
+| **Macro mean** | chance | 0.432 | 0.432 | 0.432 | 0.432 |
+| | ResNet50 (ImageNet) | 0.602 | 0.599 | 0.594 | 0.513 |
+| | **BiomedCLIP** | **0.631** | **0.624** | **0.623** | **0.548** |
 
 **BiomedCLIP minus ResNet50**, as a paired bootstrap over queries (2,000 resamples, 95% CI):
 
@@ -226,38 +272,43 @@ Full tables: [`results/results.md`](results/results.md).
 |---|---|---|
 | ChestMNIST | +0.001 [−0.010, +0.012] (tie) | +0.025 [+0.022, +0.028] |
 | PneumoniaMNIST | +0.057 [+0.041, +0.073] | +0.046 [+0.032, +0.058] |
-| DermaMNIST | +0.036 [+0.024, +0.048] | +0.042 [+0.038, +0.046] |
 
 **ChestMNIST with relaxed relevance** (a hit if the exams share at least one finding, or both are "no finding"):
 chance 0.353 · ResNet50 P@10 0.422 / mAP 0.379 · **BiomedCLIP P@10 0.440 / mAP 0.411**.
 
-**One combined index** over the three MedMNIST archives (31,715 exams, 2,624 queries), as in the app, whose
-index also holds the 7,142 IU X-Ray images:
+**One combined index** over the two MedMNIST benchmark archives (24,708 exams, 1,624 queries):
 
 | Model | P@10 (dataset and label match) | same-archive@10 | Flat ms/query | HNSW ms/query | HNSW recall@10 |
 |---|---|---|---|---|---|
-| ResNet50 | 0.581 | 0.988 | 23.9 | 1.03 | 0.999 |
-| **BiomedCLIP** | **0.607** | **0.990** | **6.2** | **0.45** | 0.999 |
+| ResNet50 | 0.526 | 0.981 | 27.2 | 1.49 | 0.999 |
+| **BiomedCLIP** | **0.546** | **0.983** | **6.8** | **0.55** | 0.999 |
 
 What the numbers say:
 
-* **BiomedCLIP beats the ImageNet baseline on every dataset by mAP**, and by P@k on PneumoniaMNIST
-  (+5.7 points P@10) and DermaMNIST (+3.6). All of these confidence intervals exclude zero.
+* **BiomedCLIP beats the ImageNet baseline on both radiology datasets by mAP**, and by P@k on PneumoniaMNIST
+  (+5.7 points P@10). All of these confidence intervals exclude zero.
 * **ChestMNIST is hard for both models.** With the strict exact-set rule they are only about 5 points above
   chance and tied on P@10. Many findings are small or subtle, the images are 224 px, and "no finding"
   dominates the label space. BiomedCLIP ranks the archive better as a whole (higher mAP), and it pulls
   ahead under the relaxed rule.
-* **Modalities stay apart.** 99% of the top-10 neighbours come from the query's own archive, even in one mixed
-  index. For BiomedCLIP, *every* cross-archive hit (275 of 26,240) is between the two chest X-ray archives
-  (pediatric PneumoniaMNIST and adult ChestMNIST). ResNet50 also retrieves a skin image for one chest query.
-* **Search cost is negligible.** Exact search over 31.7k vectors takes about 6 ms on CPU (BiomedCLIP is
-  512-d, ResNet50 is 2048-d). HNSW is about 13× faster at 0.999 recall. The bottleneck is encoding the
+* **The two chest X-ray archives stay mostly apart.** In the combined benchmark index, 98.3% of
+  each query's top-10 comes from its own archive; the cross-archive hits are pediatric vs adult chest X-rays,
+  which genuinely look alike.
+* **Search cost is negligible.** Exact search over 24.7k vectors takes about 7 ms on CPU (BiomedCLIP is
+  512-d, ResNet50 is 2048-d). HNSW is about 12x faster at 0.999 recall. The bottleneck is encoding the
   query image. BiomedCLIP embeds about 72 images/s on a GTX 1660 Ti in fp32 (about 14 ms per image when batched).
 * On this GPU (GTX 16xx, no tensor cores) **fp16 was about 4× slower than fp32**, so `fp16` is off by
   default in `config.yaml`. Turn it on for RTX-class cards.
 
 The figure at the top shows **one uniformly random held-out query per dataset** (seed 42), not cherry-picked
 examples. It includes a ChestMNIST failure, where a consolidation retrieves "no finding" neighbours.
+
+### Optional extra benchmark (non-radiology): DermaMNIST
+
+DermaMNIST (dermoscopy photographs of skin lesions) is **not radiology**, so it is not in the archive and not in
+the results above. It stays available as a clearly labelled extra benchmark of the retrieval method:
+`simirad-prepare --only dermamnist && simirad-embed --only dermamnist && simirad-eval --extra` writes
+[`results/extra_benchmark.md`](results/extra_benchmark.md).
 
 ## Tests
 
@@ -273,7 +324,9 @@ private and nested tags are gone; the written file no longer contains the name o
 (report columns carried into the store, study-level splits, aspect-preserving letterbox), IU X-Ray parsing
 (sections, MeSH labels, one row per image, no study split across archive and queries), checksum checks,
 the tar extractor against path-traversal / absolute-path / symlink members, the chunked downloader
-(including resume) against a local Range server, and HTML escaping of reports in the result cards.
+(including resume) against a local Range server, HTML escaping of reports in the result cards, the guard (conformal threshold maths and an empirical
+coverage check, AUROC, unsupported-type and no-match answers, hidden weak matches, stale-calibration detection,
+the app's answer for a non-X-ray image), and the dataset roles (DermaMNIST off by default).
 
 ## Project layout
 
@@ -287,10 +340,13 @@ src/simirad/
   prepare.py             step 1: build memory-mapped image stores + metadata
   embed.py               encoders (BiomedCLIP, ResNet50, toy) + step 2: cached embeddings
   index.py               SimiIndex (FAISS flat/HNSW + metadata, save/load, filters) + step 3
-  evaluate.py            P@k, mAP, chance level, combined-index benchmark, figure
+  evaluate.py            P@k, mAP, chance level, combined-index benchmark, figure (--extra: non-radiology)
+  guard.py               image-type check + per-archive similarity threshold (unsupported / no similar exam)
+  calibrate.py           step 4: guard thresholds on validation splits, held-out evaluation, figure
   app.py                 Gradio UI (result cards: image + report)
 tests/                   pytest suite
-results/                 results.md / results.csv / combined_index.csv / qualitative.png
+results/                 results.md / .csv, combined_index.csv, qualitative.png, guard.md / .csv / guard_scores.png,
+                         extra_benchmark.md (non-radiology)
 ```
 
 ## Limitations
@@ -301,8 +357,7 @@ results/                 results.md / results.csv / combined_index.csv / qualita
 * **ChestMNIST relevance is strict.** It is multi-label (14 findings), so a hit requires the *exact same set*
   of findings. A query with "effusion + infiltration" is not matched by an exam with only "effusion". Labels
   come from NLP-mined reports (NIH ChestX-ray14) and are noisy.
-* **Class imbalance.** PneumoniaMNIST (≈74% pneumonia in the archive) and DermaMNIST (≈67% nevi) have a high
-  chance level. Compare each model against the *chance* row, not against 0.
+* **Class imbalance.** PneumoniaMNIST (≈74% pneumonia in the archive) has a high chance level. Compare each model against the *chance* row, not against 0.
 * **Low resolution and preprocessing.** MedMNIST images are center-cropped and downsampled. Real DICOMs
   (full dynamic range, multiple views, 3D series) are a different problem, and SimiRad only uses the middle
   frame of a multi-frame object.
@@ -318,11 +373,15 @@ results/                 results.md / results.csv / combined_index.csv / qualita
   similarity is not diagnostic similarity: a near-identical image can carry a different report.
 * **HNSW is approximate.** It can miss true neighbours, and it can return fewer than *k* results under a very
   restrictive filter.
-* **Licences.** MedMNIST is CC BY 4.0, but DermaMNIST derives from HAM10000 (CC BY-NC 4.0, non-commercial).
+* **The guard is statistical, not a modality detector.** It refuses images far from everything in the archive. A
+  non-chest radiograph (e.g. an abdominal or hand X-ray) was not among the test sets and might pass the image-type
+  check; the similarity threshold then still applies. Its error-rate guarantee only holds for queries that resemble
+  the validation data (same sources and acquisition); thresholds must be recalibrated when the archive changes.
+* **Licences.** MedMNIST is CC BY 4.0, but DermaMNIST (optional extra) derives from HAM10000 (CC BY-NC 4.0).
   IU X-Ray is CC BY-NC-ND 4.0: **non-commercial use only**, so check before using it outside research
   (e.g. in a commercial setting). The only dataset images in this repo are the thumbnails in
   `results/qualitative.png` (MedMNIST v2, Yang et al. 2023: ChestMNIST from NIH ChestX-ray14, PneumoniaMNIST
-  from Kermany et al. 2018, DermaMNIST from HAM10000) and the downscaled IU X-Ray screenshot
+  from Kermany et al. 2018) and the downscaled IU X-Ray screenshot
   `results/app_screenshot.jpg`. The datasets themselves are downloaded by `simirad-prepare`.
 
 ## Disclaimer

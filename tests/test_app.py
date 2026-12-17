@@ -30,3 +30,40 @@ def test_cards_show_report_next_to_image_and_escape_text():
     assert "Line one<br>Line &lt;two&gt;" in html                         # generic free-text report
     assert "<b>MeSH:</b> Cardiomegaly/mild" in html
 
+
+def test_respond_answers_refuses_and_reports(tmp_path):
+    from conftest import make_toy_images
+
+    import simirad  # noqa: F401
+    from simirad.app import SimiRadService, respond
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.guard import Guard, best_match_scores, conformal_threshold, index_fingerprint, knn_type_scores
+    from simirad.index import SimiIndex
+
+    enc = ToyEncoder(size=16)
+    images, labels = make_toy_images(n_per_class=30, size=32, seed=0)
+    paths = []
+    for i, im in enumerate(images):
+        paths.append(str(tmp_path / f"{i}.png"))
+        Image.fromarray(im).save(paths[-1])
+    meta = pd.DataFrame({"item_id": [f"t{i}" for i in range(len(images))], "dataset": "iu_xray", "label": labels,
+                         "report": "r", "source": "", "findings": "Clear lungs.", "impression": "Normal.",
+                         "image_path": paths, "store": "", "store_row": 0})
+    idx = SimiIndex(enc.dim, model="toy")
+    idx.add(enc.encode(images), meta)
+    val = enc.encode(make_toy_images(n_per_class=40, size=32, seed=7)[0])
+    guard = Guard(model="toy", alpha=0.01, k=5,
+                  type_threshold=conformal_threshold(knn_type_scores(idx, val, 5), 0.01)[0],
+                  sim_thresholds={"iu_xray": conformal_threshold(best_match_scores(idx, val, "iu_xray"), 0.01)[0]},
+                  modalities={"iu_xray": "chest X-ray"}, fingerprint=index_fingerprint(idx))
+    service = SimiRadService(load_config(), idx, enc, guard)
+    service.image_size = 32
+
+    query = Image.fromarray(make_toy_images(n_per_class=1, size=32, seed=99)[0][0])
+    summary, cards, gallery, table = respond(service, query, 5, ["iu_xray"], [])
+    assert summary.startswith("**Top-") and "Clear lungs." in cards and len(gallery) == len(table) >= 1
+
+    noise = Image.fromarray(np.random.default_rng(5).integers(0, 256, (32, 32), dtype=np.uint8))
+    summary, cards, gallery, table = respond(service, noise, 16, ["iu_xray"], [])
+    assert "Unsupported image type" in summary and cards == "" and gallery == [] and table.empty

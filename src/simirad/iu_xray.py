@@ -252,15 +252,17 @@ def _stable_fraction(text: str) -> float:
 
 
 def build_csv(images_dir: str | Path, reports_dir: str | Path, out_csv: str | Path,
-              query_fraction: float = 0.05, seed: int = 42) -> pd.DataFrame:
-    """One row per image, with its study's report. Whole studies go to the archive or the query split
+              query_fraction: float = 0.05, seed: int = 42, val_fraction: float = 0.0) -> pd.DataFrame:
+    """One row per image, with its study's report. Whole studies go to the query, val or archive split
     (a study's frontal and lateral views are never split), by a seeded hash of the study id."""
+    from .data import split_from_hash
+
     images_dir, reports_dir = Path(images_dir), Path(reports_dir)
     available = {p.stem: p.name for p in images_dir.glob("*.png")}
     rows, missing = [], 0
     for xml in sorted(reports_dir.glob("*.xml"), key=lambda p: int(p.stem) if p.stem.isdigit() else p.stem):
         rep = parse_report(xml.read_bytes())
-        split = "query" if _stable_fraction(f"{seed}:{rep['study_id']}") < query_fraction else "archive"
+        split = split_from_hash(_stable_fraction(f"{seed}:{rep['study_id']}"), query_fraction, val_fraction)
         for image_id in rep["images"]:
             if image_id not in available:
                 missing += 1
@@ -298,12 +300,14 @@ def verify_downloads(root: str | Path) -> dict[str, str]:
 
 
 def fetch_iu_xray(root: str | Path, query_fraction: float = 0.05, seed: int = 42, download_missing: bool = True,
-                  connections: int = 8) -> Path:
-    """Download + verify + extract + convert. Idempotent: returns root/iu_xray.csv."""
+                  connections: int = 8, val_fraction: float = 0.0) -> Path:
+    """Download + verify + extract + convert. Idempotent: returns root/iu_xray.csv. Download, verification and
+    extraction run once (marker file); the CSV is rebuilt every time (a few seconds), so split settings apply."""
     root = Path(root)
     csv_path = root / CSV_NAME
     done = root / ".extracted_ok"
-    if csv_path.exists() and done.exists():
+    if done.exists():
+        build_csv(root / "images", root / "reports", csv_path, query_fraction, seed, val_fraction)
         return csv_path
     for spec in ARCHIVES.values():
         path = root / "downloads" / spec["name"]
@@ -319,10 +323,9 @@ def fetch_iu_xray(root: str | Path, query_fraction: float = 0.05, seed: int = 42
             if len(files) != spec["count"]:
                 raise VerificationError(f"extracted {len(files)} {spec['suffix']} files, expected {spec['count']}")
         done.write_text("ok", encoding="utf-8")
-    df = build_csv(root / "images", root / "reports", csv_path, query_fraction, seed)
-    n_studies = df["study_id"].nunique()
-    print(f"[iu_xray] {len(df):,} images from {n_studies:,} studies -> {csv_path} "
-          f"(query split: {df[df.split == 'query'].study_id.nunique()} studies)")
+    df = build_csv(root / "images", root / "reports", csv_path, query_fraction, seed, val_fraction)
+    by = df.groupby("split")["study_id"].nunique().to_dict()
+    print(f"[iu_xray] {len(df):,} images from {df['study_id'].nunique():,} studies -> {csv_path} (studies per split: {by})")
     return csv_path
 
 
@@ -342,7 +345,8 @@ def main(argv: list[str] | None = None) -> None:
         verify_downloads(root)
         return
     ds_cfg = next((d for d in cfg["datasets"] if d.get("type") == "iu_xray"), {})
-    fetch_iu_xray(root, ds_cfg.get("query_fraction", 0.05), cfg.seed, connections=args.connections)
+    fetch_iu_xray(root, ds_cfg.get("query_fraction", 0.05), cfg.seed, connections=args.connections,
+                  val_fraction=ds_cfg.get("val_fraction", 0.05))
 
 
 if __name__ == "__main__":

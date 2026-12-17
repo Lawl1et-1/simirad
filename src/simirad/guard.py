@@ -1,0 +1,135 @@
+"""Query guard: answer "unsupported image type" or "no similar exam found" instead of showing irrelevant results.
+
+Two checks on the BiomedCLIP image embedding of the query, both calibrated on held-out *validation* splits
+by `simirad-calibrate` and stored next to the index (guard.json):
+
+1. Image-type check (out-of-distribution test). type_score(q) = mean cosine similarity of the query to its
+   k nearest images in the WHOLE archive. An image of the kind the archive holds (here: chest X-rays) has many
+   close neighbours; a dermoscopy photo, a CT slice or a selfie does not. This is k-nearest-neighbour
+   out-of-distribution detection (Sun et al., "Out-of-distribution detection with deep nearest neighbors",
+   ICML 2022). The threshold accepts (1 - alpha) of every archive's validation images.
+
+2. Similarity threshold, one per archive. For validation queries of archive A, s1 = cosine of the best match in
+   A. tau_A is the alpha-quantile of s1: results from A below tau_A are hidden, and when nothing is left the
+   answer is "no similar exam found". A genuine query from A loses its best match with probability <= alpha.
+
+Thresholds use the split-conformal quantile: with n exchangeable calibration scores, the k-th smallest with
+k = floor(alpha * (n + 1)) is a threshold that a new genuine score falls below with probability <= alpha.
+The guarantee only holds for queries that resemble the validation data (same sources and acquisition).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+GUARD_FILE = "guard.json"
+
+
+def conformal_threshold(scores, alpha: float) -> tuple[float, float]:
+    """(threshold, effective alpha). Rejecting scores < threshold wrongly rejects a new exchangeable genuine
+    score with probability k / (n + 1) <= alpha. With too few scores (k < 1) the minimum is used and the
+    effective alpha, 1 / (n + 1), is larger than requested."""
+    s = np.sort(np.asarray(scores, dtype=np.float64))
+    if len(s) == 0:
+        raise ValueError("no calibration scores")
+    k = max(1, int(np.floor(alpha * (len(s) + 1))))
+    return float(s[k - 1]), k / (len(s) + 1)
+
+
+def knn_type_scores(index, queries: np.ndarray, k: int) -> np.ndarray:
+    """Mean cosine to the k nearest archive images (whole index, no filter)."""
+    scores, _ = index.search_raw(np.atleast_2d(queries), k)
+    return scores.mean(axis=1)
+
+
+def best_match_scores(index, queries: np.ndarray, dataset: str) -> np.ndarray:
+    """Cosine of the best match inside one archive."""
+    scores, _ = index.search_raw(np.atleast_2d(queries), 1, datasets=[dataset])
+    return scores[:, 0]
+
+
+def index_fingerprint(index) -> dict:
+    counts = index.meta["dataset"].value_counts().sort_index()
+    return {"model": index.model, "size": int(len(index)), "datasets": {k: int(v) for k, v in counts.items()}}
+
+
+def auroc(positives, negatives) -> float:
+    """P(score of a positive > score of a negative), ties count 1/2 (Mann-Whitney U / n_pos n_neg)."""
+    neg = np.sort(np.asarray(negatives, dtype=np.float64))
+    pos = np.asarray(positives, dtype=np.float64)
+    lo, hi = np.searchsorted(neg, pos, "left"), np.searchsorted(neg, pos, "right")
+    return float(np.mean(lo + 0.5 * (hi - lo)) / len(neg))
+
+
+@dataclass
+class Guard:
+    model: str
+    alpha: float
+    k: int
+    type_threshold: float
+    sim_thresholds: dict[str, float]
+    modalities: dict[str, str]
+    fingerprint: dict
+    calibration: dict = field(default_factory=dict)
+
+    def save(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.write_text(json.dumps(asdict(self), indent=2), encoding="utf-8")
+        return path
+
+    @classmethod
+    def load(cls, path: str | Path) -> "Guard":
+        return cls(**json.loads(Path(path).read_text(encoding="utf-8")))
+
+    def matches(self, index) -> bool:
+        """The thresholds are only valid for the archive they were calibrated on."""
+        return self.fingerprint == index_fingerprint(index)
+
+    def sim_threshold(self, dataset: str) -> float:
+        # an archive without its own calibration gets the strictest known threshold (refuse rather than mislead)
+        return self.sim_thresholds.get(dataset, max(self.sim_thresholds.values()))
+
+    def supported_types(self) -> str:
+        return ", ".join(sorted(set(self.modalities.values()))) or "the archive's image types"
+
+
+@dataclass
+class Outcome:
+    status: str                 # "ok" | "unsupported" | "no_match"
+    results: pd.DataFrame       # results kept (empty unless status == "ok")
+    type_score: float
+    best_score: float | None
+    dropped: int
+    message: str
+
+
+def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=None, labels=None) -> Outcome:
+    """Image-type check, then search, then the per-archive similarity threshold."""
+    ts = float(knn_type_scores(index, query, guard.k)[0])
+    empty = index.meta.iloc[0:0]
+    if ts < guard.type_threshold:
+        msg = (f"**Unsupported image type.** SimiRad's archive contains {guard.supported_types()} images, and this "
+               f"image does not look like one: its mean similarity to the {guard.k} closest archive images is "
+               f"{ts:.3f}, below the calibrated minimum of {guard.type_threshold:.3f}. No results are shown.")
+        return Outcome("unsupported", empty, ts, None, 0, msg)
+    res = index.search(query, k=k, labels=labels or None, datasets=datasets or None)
+    if res.empty:
+        return Outcome("no_match", empty, ts, None, 0, "**No similar exam found.** No archived exam matches these filters.")
+    thr = res["dataset"].map(guard.sim_threshold).astype(float)
+    keep = res[res["score"].astype(float) >= thr.to_numpy()].copy()
+    if keep.empty:
+        top = res.iloc[0]
+        msg = (f"**No similar exam found.** The closest exam in the selected archive scores {float(top['score']):.3f}, "
+               f"below the calibrated similarity threshold of {guard.sim_threshold(top['dataset']):.3f} for "
+               f"{top['dataset']}. No results are shown.")
+        return Outcome("no_match", empty, ts, float(top["score"]), len(res), msg)
+    keep["rank"] = np.arange(1, len(keep) + 1)
+    dropped = len(res) - len(keep)
+    msg = "" if not dropped else (f"{dropped} weaker match{'es' if dropped > 1 else ''} below the similarity threshold "
+                                  f"{'were' if dropped > 1 else 'was'} hidden.")
+    return Outcome("ok", keep.reset_index(drop=True), ts, float(res.iloc[0]["score"]), dropped, msg)

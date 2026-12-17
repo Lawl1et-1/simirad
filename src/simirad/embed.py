@@ -20,8 +20,8 @@ import torch.nn.functional as F
 from PIL import Image
 from tqdm import tqdm
 
-from .config import Config, load_config, resolve_device, set_seed
-from .data import ImageDataset, StoreDataset
+from .config import ROLES, Config, dataset_entries, load_config, resolve_device, set_seed
+from .data import ImageDataset, StoreDataset, store_paths
 
 
 def _to_rgb(img: Image.Image | np.ndarray) -> Image.Image:
@@ -175,11 +175,11 @@ def main(argv: list[str] | None = None) -> None:
     keys = list(cfg["embedding"]["models"]) if args.model == "all" else [args.model]
     for key in keys:
         encoder = None
-        for ds_cfg in cfg["datasets"]:
-            if args.only and ds_cfg["name"] not in args.only:
-                continue
-            for role in ("archive", "query"):
+        for ds_cfg in dataset_entries(cfg, args.only):  # disabled datasets only when named with --only
+            for role in ROLES:
                 out = embedding_path(cfg, key, ds_cfg["name"], role)
+                if not store_paths(store_dir, ds_cfg["name"], role)[0].exists():
+                    continue  # e.g. no val split for this source
                 ds = StoreDataset(store_dir, ds_cfg["name"], role)
                 if out.exists() and not args.force and len(np.load(out, mmap_mode="r")) == len(ds):
                     print(f"[embed] {key} {ds_cfg['name']}/{role}: cached")

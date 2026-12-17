@@ -98,17 +98,34 @@ def medmnist_npz(flag: str, size: int, root: Path, download: bool = True) -> Pat
     root.mkdir(parents=True, exist_ok=True)
     fname = f"{flag}.npz" if size == 28 else f"{flag}_{size}.npz"
     path = root / fname
+    info = INFO[flag]
+    md5 = info["MD5"] if size == 28 else info[f"MD5_{size}"]
     if not path.exists():
         if not download:
             raise FileNotFoundError(path)
         from torchvision.datasets.utils import download_url
 
-        info = INFO[flag]
         url = info["url"] if size == 28 else info[f"url_{size}"]
-        md5 = info["MD5"] if size == 28 else info[f"MD5_{size}"]
         url = url.replace("?download=1", "") + "?download=1"
         download_url(url, root=str(root), filename=fname, md5=md5)
+    verify_md5_once(path, md5)
     return path
+
+
+def verify_md5_once(path: Path, md5: str) -> None:
+    """Check a file against the publisher's MD5; a marker file avoids re-hashing multi-GB files every run."""
+    import hashlib
+
+    marker = path.with_name(path.name + ".md5ok")
+    if marker.exists() and marker.read_text().strip() == f"{md5} {path.stat().st_size}":
+        return
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 24), b""):
+            h.update(block)
+    if h.hexdigest() != md5:
+        raise RuntimeError(f"{path.name}: MD5 {h.hexdigest()} != published {md5} (corrupt download? delete it and retry)")
+    marker.write_text(f"{md5} {path.stat().st_size}")
 
 
 def medmnist_label_names(flag: str) -> dict[int, str]:
@@ -187,6 +204,16 @@ def load_image_file(path: str | Path) -> tuple[Image.Image, dict]:
     return img, {}
 
 
+def split_from_hash(f: float, query_fraction: float, val_fraction: float = 0.0) -> str:
+    """Map a stable hash fraction in [0, 1) to a split: [0, q) query, [q, q+v) val, rest archive. Adding a val
+    split never changes which items are queries."""
+    if f < query_fraction:
+        return "query"
+    if f < query_fraction + val_fraction:
+        return "val"
+    return "archive"
+
+
 def letterbox(img: Image.Image, size: int = 224, fill: int = 0) -> Image.Image:
     """Resize the longer side to `size` and pad to a square, preserving the aspect ratio (no anatomy is
     cropped or stretched). Used for both archive images and queries so they are preprocessed alike."""
@@ -214,7 +241,7 @@ class FolderDataset(ImageDataset):
     """
 
     def __init__(self, root: str | Path, split: str = "archive", labels_csv: str | Path | None = None,
-                 query_fraction: float = 0.1, max_samples: int | None = None, seed: int = 42,
+                 query_fraction: float = 0.1, max_samples: int | None = None, seed: int = 42, val_fraction: float = 0.0,
                  name: str = "local", image_size: int = 224, group_by: str | None = None,
                  resize: str = "pad"):
         self.root = Path(root)
@@ -240,8 +267,8 @@ class FolderDataset(ImageDataset):
             if group_by and group_by not in df:
                 raise ValueError(f"group_by column {group_by!r} not in labels_csv")
             keys = df[group_by].astype(str) if group_by else df["path"]
-            df["split"] = ["query" if _stable_fraction(k) < query_fraction else "archive" for k in keys]
-        df["split"] = df["split"].replace({"train": "archive", "test": "query", "val": "query"})
+            df["split"] = [split_from_hash(_stable_fraction(k), query_fraction, val_fraction) for k in keys]
+        df["split"] = df["split"].replace({"train": "archive", "test": "query"})
         df = df[df["split"] == split].reset_index(drop=True)
         self.extra_columns = [c for c in df.columns if c not in FOLDER_CORE_COLUMNS]
         df[self.extra_columns] = df[self.extra_columns].fillna("").astype(str)
@@ -312,21 +339,26 @@ def build_source(cfg_ds: dict, role: str, roots: dict[str, Path], seed: int, ima
 
     `roots` maps download caches: {"medmnist": ..., "iu_xray": ...}."""
     kind = cfg_ds["type"]
-    max_n = cfg_ds.get("max_archive" if role == "archive" else "max_queries")
+    if role not in ("archive", "query", "val"):
+        raise ValueError(f"unknown role {role!r}")
+    max_n = cfg_ds.get({"archive": "max_archive", "query": "max_queries", "val": "max_val"}[role])
     if kind == "medmnist":
-        split = cfg_ds["archive_split" if role == "archive" else "query_split"]
+        split = cfg_ds.get({"archive": "archive_split", "query": "query_split", "val": "val_split"}[role],
+                           {"archive": "train", "query": "test", "val": "val"}[role])
         return MedMNISTDataset(cfg_ds["flag"], split, roots["medmnist"], size=cfg_ds.get("size", 224),
                                max_samples=max_n, seed=seed, name=cfg_ds["name"])
     if kind == "folder":
         return FolderDataset(cfg_ds["root"], split=role, labels_csv=cfg_ds.get("labels_csv"),
-                             query_fraction=cfg_ds.get("query_fraction", 0.1), max_samples=max_n,
+                             query_fraction=cfg_ds.get("query_fraction", 0.1),
+                             val_fraction=cfg_ds.get("val_fraction", 0.0), max_samples=max_n,
                              seed=seed, name=cfg_ds["name"], image_size=image_size,
                              group_by=cfg_ds.get("group_by"), resize=cfg_ds.get("resize", "pad"))
     if kind == "iu_xray":
         from .iu_xray import fetch_iu_xray
 
         root = Path(cfg_ds.get("root") or roots["iu_xray"])
-        csv_path = fetch_iu_xray(root, query_fraction=cfg_ds.get("query_fraction", 0.05), seed=seed)
+        csv_path = fetch_iu_xray(root, query_fraction=cfg_ds.get("query_fraction", 0.05),
+                                 val_fraction=cfg_ds.get("val_fraction", 0.05), seed=seed)
         return FolderDataset(root / "images", split=role, labels_csv=csv_path, max_samples=max_n, seed=seed,
                              name=cfg_ds["name"], image_size=image_size, resize=cfg_ds.get("resize", "pad"))
     raise ValueError(f"Unknown dataset type: {kind}")

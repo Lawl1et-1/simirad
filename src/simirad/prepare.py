@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
-from .config import load_config, set_seed
+from .config import ROLES, dataset_entries, load_config, set_seed
 from .data import ImageDataset, MedMNISTDataset, build_source, store_paths
 
 META_COLUMNS = ["item_id", "dataset", "split", "label", "report", "source"]
@@ -62,15 +62,16 @@ def main(argv: list[str] | None = None) -> None:
     store_dir = cfg.path("store_dir")
     roots = {k: cfg.cache_path(k) for k in ("medmnist", "iu_xray") if k in cfg["cache"]}
     image_size = cfg["embedding"]["image_size"]
-    for ds_cfg in cfg["datasets"]:
-        if args.only and ds_cfg["name"] not in args.only:
-            continue
-        for role in ("archive", "query"):
+    for ds_cfg in dataset_entries(cfg, args.only):  # disabled datasets only when named with --only
+        for role in ROLES:
             img_path, meta_path = store_paths(store_dir, ds_cfg["name"], role)
             if img_path.exists() and meta_path.exists() and not args.force:
                 print(f"[prepare] {ds_cfg['name']}/{role}: exists, skipping")
                 continue
             ds = build_source(ds_cfg, role, roots, cfg.seed, image_size)
+            if len(ds) == 0:
+                print(f"[prepare] {ds_cfg['name']}/{role}: no images for this role, skipping")
+                continue
             ds.split = role  # stores are keyed by role, not by the source split name
             write_store(ds, img_path, meta_path)
             labels = pd.read_parquet(meta_path)["label"].value_counts()

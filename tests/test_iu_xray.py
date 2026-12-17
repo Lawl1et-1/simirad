@@ -206,3 +206,18 @@ def test_gzip_crc_check_catches_a_flipped_byte(tmp_path):
     with pytest.raises(VerificationError, match="gzip"):
         verify_gzip_stream(bad)
 
+
+def test_three_way_split_keeps_query_split_and_studies_whole(tmp_path):
+    images, reports = tmp_path / "images", tmp_path / "reports"
+    images.mkdir(), reports.mkdir()
+    for n in range(1, 81):
+        ids = [f"CXR{n}_1_IM-{n:04d}-1001", f"CXR{n}_1_IM-{n:04d}-2001"]
+        for i in ids:
+            Image.fromarray(np.zeros((8, 6), np.uint8)).save(images / f"{i}.png")
+        (reports / f"{n}.xml").write_text(make_xml(n, images=ids), encoding="utf-8")
+    two = build_csv(images, reports, tmp_path / "a.csv", query_fraction=0.2, seed=3)
+    three = build_csv(images, reports, tmp_path / "b.csv", query_fraction=0.2, seed=3, val_fraction=0.2)
+    assert set(three["split"]) == {"archive", "query", "val"}
+    assert list(two["split"] == "query") == list(three["split"] == "query")   # adding val never moves queries
+    assert (three.groupby("study_id")["split"].nunique() == 1).all()
+    assert set(three[three.split == "val"].study_id).isdisjoint(set(two[two.split == "query"].study_id))

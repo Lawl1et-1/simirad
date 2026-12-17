@@ -22,8 +22,9 @@ import pandas as pd
 from PIL import Image
 
 from .config import Config, load_config, set_seed
-from .data import StoreDataset, letterbox, load_image_file
+from .data import StoreDataset, letterbox, load_image_file, store_paths
 from .embed import Encoder, get_encoder
+from .guard import GUARD_FILE, Guard, Outcome, guarded_search
 from .index import SimiIndex, index_dir
 
 DISCLAIMER = (
@@ -88,8 +89,8 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image]) -> str:
 class SimiRadService:
     """Loads the index + encoder once and answers queries."""
 
-    def __init__(self, cfg: Config, index: SimiIndex, encoder: Encoder):
-        self.cfg, self.index, self.encoder = cfg, index, encoder
+    def __init__(self, cfg: Config, index: SimiIndex, encoder: Encoder, guard: Guard | None = None):
+        self.cfg, self.index, self.encoder, self.guard = cfg, index, encoder, guard
         self.store_dir = cfg.path("store_dir")
         self.image_size = cfg["embedding"]["image_size"]
         self._stores: dict[str, np.ndarray] = {}
@@ -123,16 +124,33 @@ class SimiRadService:
         # same preprocessing as the archive: aspect-preserving letterbox to a square, then the encoder
         return self.encoder.encode([letterbox(image, self.image_size)])[0]
 
+    def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None) -> Outcome:
+        """Encode, then (unless the guard is off) image-type check + search + similarity threshold."""
+        q = self.encode_query(image)
+        if self.guard is not None:
+            return guarded_search(self.index, self.guard, q, int(k), datasets or None, labels or None)
+        res = self.index.search(q, k=int(k), labels=labels or None, datasets=datasets or None)
+        if res.empty:
+            return Outcome("no_match", res, float("nan"), None, 0,
+                           "**No similar exam found.** No archived exam matches these filters.")
+        return Outcome("ok", res, float("nan"), float(res["score"].max()), 0, "")
+
     def search(self, image: Image.Image, k: int = 5, datasets=None, labels=None) -> pd.DataFrame:
-        return self.index.search(self.encode_query(image), k=int(k), labels=labels or None, datasets=datasets or None)
+        return self.run(image, k, datasets, labels).results
 
     def describe(self) -> str:
         counts = self.index.meta["dataset"].value_counts()
         parts = " · ".join(f"{DATASET_NAMES.get(d, d)} {n:,}" for d, n in counts.items())
         n_reports = int((self.index.meta.get("report", pd.Series(dtype=str)).astype(str).str.len() > 0).sum())
-        return (f"Archive: **{len(self.index):,} images** ({parts}), **{n_reports:,} with a report** · "
+        text = (f"Archive: **{len(self.index):,} images** ({parts}), **{n_reports:,} with a report** · "
                 f"encoder **{self.encoder.name}** ({self.encoder.dim}-d, L2-normalized) · FAISS "
                 f"**{self.index.index_type}** · similarity = cosine")
+        if self.guard is None:
+            return text + "  \n**Guard disabled (--no-guard): irrelevant or unsupported results can be shown.**"
+        sims = ", ".join(f"{DATASET_NAMES.get(d, d)} {t:.3f}" for d, t in sorted(self.guard.sim_thresholds.items()))
+        return (text + f"  \nGuard: only **{self.guard.supported_types()}** images are accepted (image-type threshold "
+                f"{self.guard.type_threshold:.3f}), and matches below the similarity threshold of their archive "
+                f"({sims}) are hidden. Thresholds calibrated on held-out validation images (alpha = {self.guard.alpha}).")
 
 
 def _read_query(image, dicom_file) -> Image.Image | None:
@@ -143,6 +161,24 @@ def _read_query(image, dicom_file) -> Image.Image | None:
     if image is None:
         return None
     return image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image))
+
+
+def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None):
+    """(summary markdown, cards html, gallery items, metadata table) for one query."""
+    out = service.run(query, k=k, datasets=datasets, labels=labels)
+    if out.status != "ok":
+        return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
+    res = out.results
+    images = [service.display_image(r) for _, r in res.iterrows()]
+    dist = res["label"].value_counts()
+    text = (f"**Top-{len(res)} most similar archived exams** · similarity {res['score'].max():.3f} to "
+            f"{res['score'].min():.3f}  \nLabels of the retrieved exams (context for the reader, *not a "
+            "diagnosis*): " + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
+    if out.message:
+        text += f"  \n_{out.message}_"
+    gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(images, res.iterrows())]
+    tab = res.assign(score=res["score"].astype("float64").round(4)).reindex(columns=TABLE_COLUMNS, fill_value="")
+    return text, render_cards(res, images), gallery_items, tab
 
 
 def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | None = None,
@@ -165,7 +201,8 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
                 btn = gr.Button("Find similar exams", variant="primary")
                 if examples:
                     gr.Examples(examples=[[p] for p in examples], inputs=[image],
-                                label="Example queries (held-out exams, not in the archive)")
+                                label="Example queries: held-out exams (not in the archive); the last one is a "
+                                      "dermoscopy photo, to show the guard refusing an unsupported image")
             with gr.Column(scale=2):
                 summary = gr.Markdown()
                 cards = gr.HTML()
@@ -182,18 +219,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
             query = _read_query(img, dcm)
             if query is None:
                 raise gr.Error("Upload a query image or a DICOM file first.")
-            res = service.search(query, k=topk, datasets=ds, labels=lb)
-            if res.empty:
-                return "No archived exam matches these filters.", "", [], pd.DataFrame(columns=TABLE_COLUMNS)
-            images = [service.display_image(r) for _, r in res.iterrows()]
-            dist = res["label"].value_counts()
-            text = (f"**Top-{len(res)} most similar archived exams** · similarity {res['score'].max():.3f} to "
-                    f"{res['score'].min():.3f}  \nLabels of the retrieved exams (context for the reader, *not a "
-                    "diagnosis*): " + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
-            gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(images, res.iterrows())]
-            tab = res.assign(score=res["score"].astype("float64").round(4))
-            tab = tab.reindex(columns=TABLE_COLUMNS, fill_value="")
-            return text, render_cards(res, images), gallery_items, tab
+            return respond(service, query, topk, ds, lb)
 
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
         btn.click(on_search, inputs=[image, dicom, datasets, labels, k], outputs=[summary, cards, gallery, table])
@@ -226,16 +252,32 @@ def write_examples(cfg: Config, service: SimiRadService, per_dataset: int = 1) -
                 img = load_image_file(src)[0] if src and Path(src).exists() else Image.fromarray(q.get_array(int(i)))
                 img.save(p)
             paths.append(str(p))
+    ood_img, ood_meta = store_paths(cfg.path("store_dir"), "ood_dermoscopy", "test")
+    if service.guard is not None and ood_img.exists():  # demonstrates the "unsupported image type" answer
+        p = out_dir / "unsupported_dermoscopy_example.png"
+        if not p.exists():
+            Image.fromarray(np.load(ood_img, mmap_mode="r")[0]).save(p)
+        paths.append(str(p))
     return paths
 
 
-def load_service(cfg: Config, model: str | None = None, index_type: str | None = None) -> SimiRadService:
+def load_service(cfg: Config, model: str | None = None, index_type: str | None = None,
+                 use_guard: bool = True) -> SimiRadService:
     model = model or cfg["app"]["model"]
     index_type = index_type or cfg["app"].get("index_type", cfg["index"]["type"])
     d = index_dir(cfg, model, index_type)
     if not (d / "index.faiss").exists():
         raise SystemExit(f"No index at {d}. Run: simirad-prepare, simirad-embed, simirad-index --model {model} --type {index_type}")
-    return SimiRadService(cfg, SimiIndex.load(d), get_encoder(model, cfg))
+    index, guard = SimiIndex.load(d), None
+    if use_guard:
+        if not (d / GUARD_FILE).exists():
+            raise SystemExit(f"No guard calibration at {d / GUARD_FILE}. Run: simirad-calibrate --model {model} "
+                             f"--index-type {index_type}  (or start with --no-guard to show unchecked results)")
+        guard = Guard.load(d / GUARD_FILE)
+        if not guard.matches(index):
+            raise SystemExit(f"{d / GUARD_FILE} was calibrated for a different archive than the current index. "
+                             "Re-run simirad-calibrate after simirad-index.")
+    return SimiRadService(cfg, index, get_encoder(model, cfg), guard)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -245,11 +287,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--index-type", default=None, choices=["flat", "hnsw"])
     ap.add_argument("--port", type=int, default=None)
     ap.add_argument("--share", action="store_true", help="create a public Gradio link (off by default)")
+    ap.add_argument("--no-guard", action="store_true",
+                    help="disable the image-type check and similarity threshold (shows unchecked results)")
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
     set_seed(cfg.seed)
-    service = load_service(cfg, args.model, args.index_type)
+    service = load_service(cfg, args.model, args.index_type, use_guard=not args.no_guard)
     demo = build_ui(service, cfg["app"]["top_k"], write_examples(cfg, service), cfg["app"].get("default_datasets"))
     demo.launch(server_name=cfg["app"]["server_name"], server_port=args.port or cfg["app"]["server_port"],
                 share=args.share)

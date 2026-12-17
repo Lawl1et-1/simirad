@@ -6,8 +6,13 @@ the label is the full set of findings ("no finding" when empty), so relevance me
 match of the finding set (a strict criterion). mAP is computed over the full ranking of the
 archive. "chance" is the expected precision of a random ranking given the label frequencies.
 
-Usage:  simirad-eval [--models biomedclip resnet50]
+The main benchmark is radiology only (config `benchmark: main`, enabled). DermaMNIST (dermoscopy) is an
+optional extra benchmark (`benchmark: extra`), evaluated only with --extra into a separate, clearly labelled
+non-radiology report.
+
+Usage:  simirad-eval [--models biomedclip resnet50] [--extra]
 Writes results/results.csv, results/results.md and results/qualitative.png
+(--extra: results/extra_benchmark.md + .csv; --only: results/results_only_<names>.md, main files untouched)
 """
 
 from __future__ import annotations
@@ -18,14 +23,17 @@ import textwrap
 import numpy as np
 import pandas as pd
 
-from .config import Config, load_config, set_seed
+from .config import Config, benchmark_kind, load_config, set_seed
 from .data import StoreDataset, store_paths
 from .embed import load_embeddings
 
 
-def benchmark_datasets(cfg: Config) -> list[dict]:
-    """Datasets used for the quantitative benchmark (config `benchmark: false` excludes demo archives)."""
-    return [d for d in cfg["datasets"] if d.get("benchmark", True)]
+def benchmark_datasets(cfg: Config, kind: str = "main") -> list[dict]:
+    """Main benchmark: enabled datasets with `benchmark: main` (radiology). Extra: `benchmark: extra`
+    (optional, non-radiology), whether enabled or not; their stores/embeddings must exist."""
+    if kind == "main":
+        return [d for d in cfg["datasets"] if d.get("enabled", True) and benchmark_kind(d) == "main"]
+    return [d for d in cfg["datasets"] if benchmark_kind(d) == kind]
 
 
 def multi_hot(labels, sep: str = " + ") -> np.ndarray:
@@ -219,25 +227,12 @@ def qualitative_figure(cfg: Config, models: list[str], out_path, k: int = 5, onl
     plt.close(fig)
 
 
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", default=None)
-    ap.add_argument("--models", nargs="*", default=None)
-    ap.add_argument("--only", nargs="*", help="dataset names (default: all)")
-    ap.add_argument("--no-figure", action="store_true")
-    ap.add_argument("--no-bench", action="store_true", help="skip the combined-index / HNSW benchmark")
-    args = ap.parse_args(argv)
-
-    cfg = load_config(args.config)
-    set_seed(cfg.seed)
-    models = args.models or cfg["eval"]["models"]
-    ks = tuple(cfg["eval"]["ks"])
+def run_benchmark(cfg: Config, datasets: list[dict], models: list[str], ks: tuple[int, ...]) -> tuple[pd.DataFrame, str]:
+    """Per-dataset P@k / mAP (+ chance, paired bootstrap, relaxed multi-label table). Returns (table, markdown)."""
     store_dir, results_dir = cfg.path("store_dir"), cfg.path("results_dir")
     rows, relaxed_rows, per_query = [], [], {}
-    for ds_cfg in benchmark_datasets(cfg):
+    for ds_cfg in datasets:
         name = ds_cfg["name"]
-        if args.only and name not in args.only:
-            continue
         a_labels = pd.read_parquet(store_paths(store_dir, name, "archive")[1])["label"].to_numpy()
         q_labels = pd.read_parquet(store_paths(store_dir, name, "query")[1])["label"].to_numpy()
         base = {"dataset": name, "n_archive": len(a_labels), "n_queries": len(q_labels),
@@ -264,11 +259,10 @@ def main(argv: list[str] | None = None) -> None:
         mean = df.groupby("model", sort=False)[metric_cols].mean().reset_index()
         mean["dataset"] = "MEAN (macro)"
         df = pd.concat([df, mean], ignore_index=True)
-    df.to_csv(results_dir / "results.csv", index=False)
     table = df[["dataset", "model"] + metric_cols]
     sizes = df.dropna(subset=["n_archive"]).drop_duplicates("dataset")[["dataset", "n_archive", "n_queries", "n_labels"]]
     sizes = sizes.astype({"n_archive": int, "n_queries": int, "n_labels": int})
-    md = ("## Retrieval results\n\nRelevant = same label as the query. Exact cosine search over the archive split; "
+    md = ("Relevant = same label as the query. Exact cosine search over the archive split; "
           "queries are the held-out test split.\n\n" + to_markdown(table) +
           "\n\n### Split sizes\n\n" + to_markdown(sizes) + "\n")
     if len(models) >= 2:
@@ -290,11 +284,56 @@ def main(argv: list[str] | None = None) -> None:
         md += ("\n### Multi-label datasets, relaxed relevance\n\nA retrieved exam counts as relevant if it "
                "shares at least one finding with the query (two 'no finding' exams also match).\n\n"
                + to_markdown(relaxed[["dataset", "model"] + metric_cols]) + "\n")
-    if not args.no_bench and not args.only:
+    return df, md
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--models", nargs="*", default=None)
+    ap.add_argument("--only", nargs="*", help="main-benchmark dataset names (writes a separate report)")
+    ap.add_argument("--extra", action="store_true",
+                    help="evaluate the optional non-radiology extra benchmark (DermaMNIST) instead")
+    ap.add_argument("--no-figure", action="store_true")
+    ap.add_argument("--no-bench", action="store_true", help="skip the combined-index / HNSW benchmark")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config)
+    set_seed(cfg.seed)
+    models = args.models or cfg["eval"]["models"]
+    ks = tuple(cfg["eval"]["ks"])
+    results_dir = cfg.path("results_dir")
+
+    if args.extra:
+        datasets = benchmark_datasets(cfg, "extra")
+        missing = [d["name"] for d in datasets if not load_embeddings_exist(cfg, models, d["name"])]
+        if missing:
+            raise SystemExit(f"Prepare and embed the extra datasets first: simirad-prepare --only {' '.join(missing)} "
+                             f"&& simirad-embed --only {' '.join(missing)}")
+        df, md = run_benchmark(cfg, datasets, models, ks)
+        md = ("# Optional extra benchmark: NON-RADIOLOGY\n\n"
+              "> These datasets are **not radiology** (DermaMNIST = dermoscopy photographs of skin lesions). They are "
+              "not in SimiRad's archive and not part of its main results; they only show how the same retrieval "
+              "method behaves on another image type.\n\n" + md)
+        df.to_csv(results_dir / "extra_benchmark.csv", index=False)
+        (results_dir / "extra_benchmark.md").write_text(md, encoding="utf-8")
+        print(md)
+        return
+
+    datasets = [d for d in benchmark_datasets(cfg, "main") if not args.only or d["name"] in args.only]
+    df, md = run_benchmark(cfg, datasets, models, ks)
+    md = "## Retrieval results (radiology benchmark)\n\n" + md
+    if args.only:  # partial run: never overwrite the main report
+        out = results_dir / f"results_only_{'_'.join(args.only)}.md"
+        out.write_text(md, encoding="utf-8")
+        print(md, f"\n[eval] partial report -> {out}")
+        return
+    df.to_csv(results_dir / "results.csv", index=False)
+    if not args.no_bench:
         bench = combined_benchmark(cfg, models)
         bench.to_csv(results_dir / "combined_index.csv", index=False)
         bench_md = bench.drop(columns=["n_archive", "n_queries"])
-        md += ("\n## Combined archive (one index over all datasets, as in the app)\n\n"
+        md += ("\n## Combined archive (one index over the benchmark datasets)\n\n"
                f"{int(bench['n_archive'].iloc[0]):,} archive exams, {int(bench['n_queries'].iloc[0]):,} queries. "
                "P@10 counts a hit only if dataset AND label match; same-archive@10 is the share of the top-10 "
                "drawn from the query's own dataset. Latency = single-query search on CPU (FAISS), "
@@ -302,8 +341,14 @@ def main(argv: list[str] | None = None) -> None:
     (results_dir / "results.md").write_text(md, encoding="utf-8")
     print(md)
     if not args.no_figure:
-        qualitative_figure(cfg, models, results_dir / "qualitative.png", only=args.only)
+        qualitative_figure(cfg, models, results_dir / "qualitative.png")
         print(f"[eval] figure -> {results_dir / 'qualitative.png'}")
+
+
+def load_embeddings_exist(cfg: Config, models: list[str], name: str) -> bool:
+    from .embed import embedding_path
+
+    return all(embedding_path(cfg, m, name, r).exists() for m in models for r in ("archive", "query"))
 
 
 if __name__ == "__main__":

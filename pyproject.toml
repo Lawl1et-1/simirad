@@ -37,6 +37,7 @@ simirad-index = "simirad.index:main"
 simirad-eval = "simirad.evaluate:main"
 simirad-app = "simirad.app:main"
 simirad-fetch-iu = "simirad.iu_xray:main"
+simirad-calibrate = "simirad.calibrate:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

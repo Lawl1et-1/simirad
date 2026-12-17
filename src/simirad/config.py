@@ -91,6 +91,36 @@ def apply_cache_env(path: str | os.PathLike | None = None) -> dict[str, str]:
     return applied
 
 
+ROLES = ("archive", "query", "val")  # archive = indexed; query = held-out test; val = held-out calibration
+
+
+def dataset_entries(cfg: "Config", only: list[str] | None = None) -> list[dict]:
+    """Enabled datasets from config.yaml, or exactly the ones named in `only` (an explicit request wins over
+    `enabled: false`, e.g. to prepare/embed the optional DermaMNIST benchmark)."""
+    if only:
+        known = {d["name"] for d in cfg["datasets"]}
+        unknown = sorted(set(only) - known)
+        if unknown:
+            raise SystemExit(f"Unknown dataset(s) {unknown}; known: {sorted(known)}")
+        return [d for d in cfg["datasets"] if d["name"] in only]
+    return [d for d in cfg["datasets"] if d.get("enabled", True)]
+
+
+def indexed_datasets(cfg: "Config", only: list[str] | None = None) -> list[dict]:
+    """Datasets that go into the app's archive (FAISS index): enabled and `index` not false."""
+    return [d for d in dataset_entries(cfg, only) if d.get("index", True)]
+
+
+def benchmark_kind(ds_cfg: dict) -> str | None:
+    """'main', 'extra' or None. `benchmark: true` (default) means main."""
+    b = ds_cfg.get("benchmark", True)
+    if b is True or b == "main":
+        return "main"
+    if b == "extra":
+        return "extra"
+    return None
+
+
 def set_seed(seed: int) -> None:
     """Seed python, numpy and torch (if installed) for reproducible subsampling and inference."""
     random.seed(seed)
