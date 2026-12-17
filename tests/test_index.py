@@ -52,3 +52,14 @@ def test_merging_archives_with_and_without_report_columns_leaves_no_nan(toy_arch
     idx.add(emb[6:], with_reports)
     assert int(idx.meta.isna().sum().sum()) == 0
     assert (idx.meta.loc[:5, "findings"] == "").all() and (idx.meta.loc[6:, "study_id"] == "S1").all()
+
+
+def test_finding_filter_matches_any_selected_finding(toy_archive):
+    _, emb, meta = toy_archive
+    m = meta.assign(finding_labels=["effusion; nodule", "no finding", "cardiomegaly"] * 6)
+    idx = SimiIndex(emb.shape[1])
+    idx.add(emb, m)
+    res = idx.search(emb[0], k=18, findings=["nodule", "cardiomegaly"])
+    assert len(res) == 12 and not (res["finding_labels"] == "no finding").any()
+    assert idx.search(emb[0], k=5, findings=["pneumothorax"]).empty
+    assert int(idx.finding_mask(["no finding"]).sum()) == 6        # whole-term match ('no finding' not 'finding')

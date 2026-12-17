@@ -256,6 +256,8 @@ def build_csv(images_dir: str | Path, reports_dir: str | Path, out_csv: str | Pa
     """One row per image, with its study's report. Whole studies go to the query, val or archive split
     (a study's frontal and lateral views are never split), by a seeded hash of the study id."""
     from .data import split_from_hash
+    from .vocab import join as vocab_join
+    from .vocab import map_mesh
 
     images_dir, reports_dir = Path(images_dir), Path(reports_dir)
     available = {p.stem: p.name for p in images_dir.glob("*.png")}
@@ -272,6 +274,11 @@ def build_csv(images_dir: str | Path, reports_dir: str | Path, out_csv: str | Pa
                 "split": split, "study_id": rep["study_id"], "indication": rep["indication"],
                 "comparison": rep["comparison"], "findings": rep["findings"], "impression": rep["impression"],
                 "mesh": "; ".join(rep["mesh"]),
+                # unified schema (sources.py): IU has no patient ids, so each study counts as one patient;
+                # view is inferred later from the embeddings (views.py); age/sex were de-identified (XXXX)
+                "finding_labels": vocab_join(map_mesh(rep["mesh"])), "source": "iu_xray",
+                "institution": "Indiana University hospital network, Indiana", "country": "USA",
+                "view": "unknown", "patient_id": rep["study_id"], "age": "", "sex": "",
             })
     df = pd.DataFrame(rows)
     if missing:

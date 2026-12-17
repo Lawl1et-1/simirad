@@ -9,6 +9,9 @@ cache:
   torch: D:/cache/torch               # -> TORCH_HOME (ResNet50 ImageNet weights)
   medmnist: D:/cache/medmnist         # MedMNIST npz download dir, passed as root= to the loaders
   iu_xray: D:/cache/iu_xray           # IU X-Ray (Open-i) archives, extracted PNGs, XML reports, CSV
+  nih_cxr14: D:/cache/nih_cxr14       # NIH ChestX-ray14 subset (images_001.tar.gz) + official metadata
+  kermany: D:/cache/kermany           # Kermany pediatric CXR (Mendeley v2 ChestXRay2017.zip)
+  nlm_tb: D:/cache/nlm_tb             # NLM Montgomery + Shenzhen TB sets (files verified against NLM's zips)
   tmp: D:/cache/tmp                   # -> TMP, TEMP, TMPDIR, GRADIO_TEMP_DIR
   matplotlib: D:/cache/matplotlib     # -> MPLCONFIGDIR (font cache)
 
@@ -36,6 +39,7 @@ datasets:
     max_archive: 20000
     max_queries: 1000
     max_val: 1000
+    index: false              # benchmark only: the archive holds the original NIH images instead (no duplicates)
   - name: pneumoniamnist
     type: medmnist
     flag: pneumoniamnist
@@ -47,6 +51,7 @@ datasets:
     max_archive: null
     max_queries: null
     max_val: null
+    index: false              # benchmark only: the archive holds the original Kermany images instead
   # Realistic demo archive: chest X-rays WITH their real (de-identified) radiology reports.
   # Open-i / NLM, public, no login, CC BY-NC-ND 4.0. Downloaded, checksum-verified and converted
   # automatically by simirad-prepare (or simirad-fetch-iu). Labels (normal/abnormal from the reports'
@@ -59,6 +64,32 @@ datasets:
     max_archive: null
     max_queries: null
     max_val: null
+    benchmark: false
+  # More public, no-login chest X-ray sources (unified schema: sources.py; licences and verification: DATA.md).
+  # benchmark: false = not part of the MedMNIST benchmark; they are evaluated across institutions (crosseval.py).
+  - name: nih_cxr14           # NIH Clinical Center, USA: subset = first archive file (images_001, 4,999 images)
+    type: nih_cxr14
+    modality: chest X-ray
+    val_fraction: 0.1         # of the official train/val patients; the official test patients are the queries
+    benchmark: false
+  - name: kermany             # Guangzhou Women and Children's Medical Center, China: pediatric, CC BY 4.0
+    type: kermany
+    modality: chest X-ray
+    val_fraction: 0.1         # official test split = queries
+    benchmark: false
+  - name: montgomery          # Montgomery County TB program, USA (NLM terms: research use, do not redistribute)
+    type: montgomery
+    cache_key: nlm_tb
+    modality: chest X-ray
+    query_fraction: 0.2
+    val_fraction: 0.1
+    benchmark: false
+  - name: shenzhen            # Shenzhen No.3 People's Hospital, China (NLM terms: research use, do not redistribute)
+    type: shenzhen
+    cache_key: nlm_tb
+    modality: chest X-ray
+    query_fraction: 0.2
+    val_fraction: 0.1
     benchmark: false
   # Optional extra benchmark, NOT radiology (dermoscopy photographs of skin lesions). Off by default, never in
   # the archive. To run it: simirad-prepare --only dermamnist && simirad-embed --only dermamnist && simirad-eval --extra
@@ -132,6 +163,6 @@ app:
   model: biomedclip
   index_type: flat
   top_k: 5
-  default_datasets: [iu_xray]   # archive pre-selected in the UI (the one with reports); empty = all
+  default_datasets: []          # source filter pre-selected in the UI; empty = all sources
   server_name: 127.0.0.1
   server_port: 7860

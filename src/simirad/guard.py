@@ -108,7 +108,8 @@ class Outcome:
     message: str
 
 
-def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=None, labels=None) -> Outcome:
+def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=None, labels=None,
+                   findings=None) -> Outcome:
     """Image-type check, then search, then the per-archive similarity threshold."""
     ts = float(knn_type_scores(index, query, guard.k)[0])
     empty = index.meta.iloc[0:0]
@@ -117,7 +118,7 @@ def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=
                f"image does not look like one: its mean similarity to the {guard.k} closest archive images is "
                f"{ts:.3f}, below the calibrated minimum of {guard.type_threshold:.3f}. No results are shown.")
         return Outcome("unsupported", empty, ts, None, 0, msg)
-    res = index.search(query, k=k, labels=labels or None, datasets=datasets or None)
+    res = index.search(query, k=k, labels=labels or None, datasets=datasets or None, findings=findings or None)
     if res.empty:
         return Outcome("no_match", empty, ts, None, 0, "**No similar exam found.** No archived exam matches these filters.")
     thr = res["dataset"].map(guard.sim_threshold).astype(float)

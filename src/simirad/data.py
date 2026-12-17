@@ -199,8 +199,14 @@ def load_image_file(path: str | Path) -> tuple[Image.Image, dict]:
         return read_dicom(path)
     img = Image.open(path)
     img.load()
-    if img.mode not in ("L", "RGB"):
-        img = img.convert("RGB") if img.mode in ("RGBA", "P", "CMYK") else img.convert("L")
+    if img.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
+        # 12/16-bit radiographs (e.g. Montgomery): window to 8 bit by percentiles; convert("L") would clip
+        arr = np.asarray(img, dtype=np.float32)
+        lo, hi = np.percentile(arr, [0.5, 99.5])
+        arr = np.clip((arr - lo) / max(float(hi - lo), 1e-6), 0.0, 1.0)
+        img = Image.fromarray((arr * 255.0 + 0.5).astype(np.uint8), mode="L")
+    elif img.mode not in ("L", "RGB"):
+        img = img.convert("RGB") if img.mode in ("RGBA", "P", "CMYK", "LA") else img.convert("L")
     return img, {}
 
 
@@ -360,5 +366,15 @@ def build_source(cfg_ds: dict, role: str, roots: dict[str, Path], seed: int, ima
         csv_path = fetch_iu_xray(root, query_fraction=cfg_ds.get("query_fraction", 0.05),
                                  val_fraction=cfg_ds.get("val_fraction", 0.05), seed=seed)
         return FolderDataset(root / "images", split=role, labels_csv=csv_path, max_samples=max_n, seed=seed,
+                             name=cfg_ds["name"], image_size=image_size, resize=cfg_ds.get("resize", "pad"))
+    if kind in ("nih_cxr14", "kermany", "montgomery", "shenzhen"):
+        from .sources import build_source_csv, image_dir
+
+        root = Path(cfg_ds.get("root") or roots[cfg_ds.get("cache_key", kind)])
+        kw = {"val_fraction": cfg_ds.get("val_fraction", 0.1)}
+        if kind in ("montgomery", "shenzhen"):
+            kw["query_fraction"] = cfg_ds.get("query_fraction", 0.2)
+        csv_path = build_source_csv(kind, root, seed=seed, **kw)
+        return FolderDataset(image_dir(kind, root), split=role, labels_csv=csv_path, max_samples=max_n, seed=seed,
                              name=cfg_ds["name"], image_size=image_size, resize=cfg_ds.get("resize", "pad"))
     raise ValueError(f"Unknown dataset type: {kind}")

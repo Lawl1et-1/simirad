@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 import faiss
@@ -58,14 +59,24 @@ class SimiIndex:
         self.meta = merged
 
     # ------------------------------------------------------------------ search
-    def _selector_params(self, labels=None, datasets=None):
-        if not labels and not datasets:
+    def finding_mask(self, findings) -> np.ndarray:
+        """Rows whose normalized finding_labels contain ANY of `findings` (common vocabulary)."""
+        col = self.meta["finding_labels"] if "finding_labels" in self.meta else pd.Series([""] * len(self.meta))
+        mask = np.zeros(len(self.meta), dtype=bool)
+        for f in findings:
+            mask |= col.str.contains(rf"(?:^|; ){re.escape(f)}(?:;|$)", regex=True).to_numpy()
+        return mask
+
+    def _selector_params(self, labels=None, datasets=None, findings=None):
+        if not labels and not datasets and not findings:
             return None, None
         mask = np.ones(len(self.meta), dtype=bool)
         if labels:
             mask &= self.meta["label"].isin(list(labels)).to_numpy()
         if datasets:
             mask &= self.meta["dataset"].isin(list(datasets)).to_numpy()
+        if findings:
+            mask &= self.finding_mask(findings)
         ids = np.flatnonzero(mask).astype(np.int64)
         sel = faiss.IDSelectorBatch(ids)
         if self.index_type == "hnsw":
@@ -74,19 +85,19 @@ class SimiIndex:
             params = faiss.SearchParameters(sel=sel)
         return params, (sel, ids)  # keep refs alive during the search
 
-    def search_raw(self, queries: np.ndarray, k: int, labels=None, datasets=None) -> tuple[np.ndarray, np.ndarray]:
+    def search_raw(self, queries: np.ndarray, k: int, labels=None, datasets=None, findings=None) -> tuple[np.ndarray, np.ndarray]:
         q = np.ascontiguousarray(np.atleast_2d(queries), dtype=np.float32)
         k = min(k, len(self))
-        params, _keep = self._selector_params(labels, datasets)
+        params, _keep = self._selector_params(labels, datasets, findings)
         if params is None:
             return self.index.search(q, k)
         return self.index.search(q, k, params=params)
 
     def search(self, query: np.ndarray, k: int = 5, labels=None, datasets=None,
-               exclude_item_ids: set[str] | None = None) -> pd.DataFrame:
+               exclude_item_ids: set[str] | None = None, findings=None) -> pd.DataFrame:
         """Top-k for a single query vector -> DataFrame (rank, score, metadata...)."""
         extra = len(exclude_item_ids) if exclude_item_ids else 0
-        scores, ids = self.search_raw(query, k + extra, labels, datasets)
+        scores, ids = self.search_raw(query, k + extra, labels, datasets, findings)
         scores, ids = scores[0], ids[0]
         keep = ids >= 0
         res = self.meta.iloc[ids[keep]].copy()
@@ -134,8 +145,11 @@ def build_index(cfg: Config, model: str, index_type: str | None = None, role: st
     from .data import store_paths
     from .embed import load_embeddings
 
+    from .views import infer_views
+
     index_type = index_type or cfg["index"]["type"]
     h = cfg["index"]["hnsw"]
+    infer_views(cfg, model)  # fills 'view' for sources that do not record it (IU X-Ray); no-op otherwise
     idx = None
     for ds_cfg in indexed_datasets(cfg, only):
         name = ds_cfg["name"]

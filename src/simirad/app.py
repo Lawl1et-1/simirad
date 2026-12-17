@@ -33,11 +33,14 @@ DISCLAIMER = (
     "are not a report or a prediction for the query. Do not upload identifiable patient data; using a real "
     "archive requires ethics approval and anonymization."
 )
-DATASET_NAMES = {"iu_xray": "IU X-Ray (Open-i)", "chestmnist": "ChestMNIST", "pneumoniamnist": "PneumoniaMNIST",
+DATASET_NAMES = {"iu_xray": "IU X-Ray (Open-i)", "nih_cxr14": "NIH ChestX-ray14", "kermany": "Kermany pediatric",
+                 "montgomery": "Montgomery TB", "shenzhen": "Shenzhen TB",
+                 "chestmnist": "ChestMNIST", "pneumoniamnist": "PneumoniaMNIST",
                  "dermamnist": "DermaMNIST"}
 REPORT_FIELDS = (("indication", "Indication"), ("comparison", "Comparison"), ("findings", "Findings"),
                  ("impression", "Impression"))
-TABLE_COLUMNS = ["rank", "score", "dataset", "label", "study_id", "item_id", "source"]
+TABLE_COLUMNS = ["rank", "score", "dataset", "institution", "view", "finding_labels", "label", "patient_id",
+                 "study_id", "item_id"]
 DISPLAY_SIZE = 512  # longest side of result images
 
 
@@ -65,6 +68,12 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image]) -> str:
         if _text(r, "study_id"):
             head += f" &middot; study {escape(_text(r, 'study_id'))}"
         head += f" &middot; <span style='{pill}'>{escape(_text(r, 'label'))}</span>"
+        meta_bits = [b for b in (_text(r, "institution") + (f", {_text(r, 'country')}" if _text(r, "country") else ""),
+                                 f"{_text(r, 'view')} view" if _text(r, "view") not in ("", "unknown") else "",
+                                 f"{_text(r, 'sex')} {_text(r, 'age')}".strip()) if b]
+        if meta_bits:
+            head += ("<div style='font-size:.85em;opacity:.75;margin-top:.15em'>"
+                     + " &middot; ".join(escape(b) for b in meta_bits) + "</div>")
         sections = [f"<p style='margin:.3em 0'><b>{title}:</b> {escape(_text(r, key))}</p>"
                     for key, title in REPORT_FIELDS if _text(r, key)]
         if not sections and _text(r, "report"):  # generic archive: free-text report
@@ -75,6 +84,9 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image]) -> str:
         else:
             body = ("<p style='margin:.5em 0;opacity:.8'><i>No report in this archive</i> "
                     f"(label only: {escape(_text(r, 'label'))}).</p>")
+        if _text(r, "finding_labels"):
+            body += (f"<p style='margin:.3em 0;font-size:.85em;opacity:.8'><b>Findings (common vocabulary):</b> "
+                     f"{escape(_text(r, 'finding_labels'))}</p>")
         if _text(r, "mesh"):
             body += f"<p style='margin:.3em 0;font-size:.85em;opacity:.8'><b>MeSH:</b> {escape(_text(r, 'mesh'))}</p>"
         cards.append(
@@ -113,6 +125,23 @@ class SimiRadService:
             return img
         return Image.fromarray(self.store_image(row["store"], int(row["store_row"])))
 
+    def source_choices(self) -> list[tuple[str, str]]:
+        meta = self.index.meta
+        inst = meta.groupby("dataset")["institution"].first() if "institution" in meta else {}
+        return [(f"{DATASET_NAMES.get(d, d)}" + (f" - {inst[d]}" if d in inst and inst[d] else ""), d)
+                for d in self.datasets]
+
+    def finding_choices(self, datasets: list[str] | None) -> list[tuple[str, str]]:
+        from .vocab import VOCAB, split as split_findings
+
+        meta = self.index.meta
+        if "finding_labels" not in meta:
+            return []
+        if datasets:
+            meta = meta[meta["dataset"].isin(datasets)]
+        counts = pd.Series([f for s in meta["finding_labels"] for f in split_findings(s)]).value_counts()
+        return [(f"{f} ({counts[f]:,})", f) for f in VOCAB if f in counts]
+
     def label_choices(self, datasets: list[str] | None) -> list[str]:
         lc = self.label_counts
         if datasets:
@@ -124,12 +153,12 @@ class SimiRadService:
         # same preprocessing as the archive: aspect-preserving letterbox to a square, then the encoder
         return self.encoder.encode([letterbox(image, self.image_size)])[0]
 
-    def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None) -> Outcome:
+    def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None, findings=None) -> Outcome:
         """Encode, then (unless the guard is off) image-type check + search + similarity threshold."""
         q = self.encode_query(image)
         if self.guard is not None:
-            return guarded_search(self.index, self.guard, q, int(k), datasets or None, labels or None)
-        res = self.index.search(q, k=int(k), labels=labels or None, datasets=datasets or None)
+            return guarded_search(self.index, self.guard, q, int(k), datasets or None, labels or None, findings or None)
+        res = self.index.search(q, k=int(k), labels=labels or None, datasets=datasets or None, findings=findings or None)
         if res.empty:
             return Outcome("no_match", res, float("nan"), None, 0,
                            "**No similar exam found.** No archived exam matches these filters.")
@@ -163,9 +192,9 @@ def _read_query(image, dicom_file) -> Image.Image | None:
     return image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image))
 
 
-def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None):
+def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None):
     """(summary markdown, cards html, gallery items, metadata table) for one query."""
-    out = service.run(query, k=k, datasets=datasets, labels=labels)
+    out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings)
     if out.status != "ok":
         return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
     res = out.results
@@ -193,10 +222,10 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
                 image = gr.Image(type="pil", label="Query image (PNG/JPG)", height=300)
                 dicom = gr.File(label="...or a DICOM file (anonymized on read)", file_types=[".dcm", ".dicom"],
                                 type="filepath")
-                datasets = gr.Dropdown(service.datasets, value=default_datasets, multiselect=True,
-                                       label="Archive (empty = all)")
-                labels = gr.Dropdown(service.label_choices(default_datasets), value=[], multiselect=True,
-                                     label="Filter by label (empty = all)")
+                datasets = gr.Dropdown(service.source_choices(), value=default_datasets, multiselect=True,
+                                       label="Source / institution (optional, empty = all)")
+                labels = gr.Dropdown(service.finding_choices(default_datasets), value=[], multiselect=True,
+                                     label="Finding (optional, empty = all; results having any selected finding)")
                 k = gr.Slider(1, 20, value=default_k, step=1, label="Top-k")
                 btn = gr.Button("Find similar exams", variant="primary")
                 if examples:
@@ -213,13 +242,13 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
                     table = gr.Dataframe(headers=TABLE_COLUMNS, interactive=False, wrap=True)
 
         def on_datasets(ds):
-            return gr.Dropdown(choices=service.label_choices(ds), value=[])
+            return gr.Dropdown(choices=service.finding_choices(ds), value=[])
 
         def on_search(img, dcm, ds, lb, topk):
             query = _read_query(img, dcm)
             if query is None:
                 raise gr.Error("Upload a query image or a DICOM file first.")
-            return respond(service, query, topk, ds, lb)
+            return respond(service, query, topk, ds, None, lb)
 
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
         btn.click(on_search, inputs=[image, dicom, datasets, labels, k], outputs=[summary, cards, gallery, table])
