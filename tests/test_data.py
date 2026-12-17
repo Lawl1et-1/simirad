@@ -116,3 +116,43 @@ def test_subsample_and_labels():
     assert label_to_str(np.array([0, 0, 0]), names, multi_label=True) == "no finding"
     assert label_to_str(np.array([1, 0, 1]), names, multi_label=True) == "atelectasis + mass"
     assert label_to_str(np.array([2]), names, multi_label=False) == "mass"
+
+
+def test_letterbox_keeps_aspect_ratio():
+    from simirad.data import letterbox
+
+    img = Image.fromarray(np.full((200, 100), 255, np.uint8))  # tall white image
+    out = np.asarray(letterbox(img, 64))
+    assert out.shape == (64, 64, 3)
+    cols = np.flatnonzero(out[32, :, 0] > 127)
+    assert 30 <= len(cols) <= 34                # width 100/200*64 = 32 px of content
+    assert out[:, :10].max() == 0 and out[:, -10:].max() == 0  # black padding left/right
+    assert (out[:, cols.min():cols.max() + 1] > 127).all()     # content not cropped vertically
+
+
+def test_folder_dataset_carries_report_fields_and_groups_studies(tmp_path):
+    from simirad.prepare import write_store
+
+    rows = []
+    for s in range(12):
+        for v in range(2):
+            name = f"s{s}_v{v}.png"
+            Image.fromarray(np.full((30, 20), 40 * v, np.uint8)).save(tmp_path / name)
+            rows.append({"path": name, "label": "abnormal" if s % 3 == 0 else "normal", "study_id": f"S{s}",
+                         "findings": f"findings {s}", "impression": "<b>Normal</b>" if s % 3 else "Opacity."})
+    pd.DataFrame(rows).to_csv(tmp_path / "labels.csv", index=False)
+    kw = dict(labels_csv=tmp_path / "labels.csv", query_fraction=0.3, group_by="study_id", image_size=32)
+    arch, query = FolderDataset(tmp_path, "archive", **kw), FolderDataset(tmp_path, "query", **kw)
+    assert len(arch) + len(query) == 24
+    assert set(arch.df["study_id"]).isdisjoint(set(query.df["study_id"]))  # whole studies per split
+    rec = arch[0]
+    assert rec.extra["study_id"].startswith("S") and rec.extra["findings"].startswith("findings")
+    assert rec.extra["image_path"].endswith(".png") and Image.open(rec.extra["image_path"]).size == (20, 30)
+    img_path, meta_path = tmp_path / "store.npy", tmp_path / "store.parquet"
+    write_store(arch, img_path, meta_path)
+    meta = pd.read_parquet(meta_path)
+    assert {"study_id", "findings", "impression", "image_path"} <= set(meta.columns)
+    assert list(meta["findings"]) == list(arch.df["findings"])
+    assert np.load(img_path).shape == (len(arch), 32, 32, 3)
+    with pytest.raises(ValueError, match="group_by"):
+        FolderDataset(tmp_path, "archive", labels_csv=tmp_path / "labels.csv", group_by="patient")

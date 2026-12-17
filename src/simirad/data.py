@@ -187,20 +187,40 @@ def load_image_file(path: str | Path) -> tuple[Image.Image, dict]:
     return img, {}
 
 
-class FolderDataset(ImageDataset):
-    """Local archive of PNG/JPG/DICOM.
+def letterbox(img: Image.Image, size: int = 224, fill: int = 0) -> Image.Image:
+    """Resize the longer side to `size` and pad to a square, preserving the aspect ratio (no anatomy is
+    cropped or stretched). Used for both archive images and queries so they are preprocessed alike."""
+    img = img.convert("RGB")
+    w, h = img.size
+    scale = size / max(w, h)
+    nw, nh = max(1, round(w * scale)), max(1, round(h * scale))
+    canvas = Image.new("RGB", (size, size), (fill, fill, fill))
+    canvas.paste(img.resize((nw, nh), Image.BICUBIC), ((size - nw) // 2, (size - nh) // 2))
+    return canvas
 
-    Labels come from `labels_csv` (columns: path, label, optional report, optional split) or,
-    if no CSV is given, from the name of each file's parent folder (root/<label>/<file>).
-    Without a `split` column, files are assigned to the query split by a stable hash of their
-    relative path (`query_fraction`), everything else is the archive.
+
+# Columns with a fixed meaning; any other CSV column is carried into the metadata as extra text.
+FOLDER_CORE_COLUMNS = ("path", "label", "report", "split")
+
+
+class FolderDataset(ImageDataset):
+    """Local archive of PNG/JPG/DICOM, optionally with a report per image.
+
+    Labels come from `labels_csv` (columns: path, label, optional report, optional split, plus any extra
+    metadata columns such as study_id, findings, impression) or, if no CSV is given, from the name of each
+    file's parent folder (root/<label>/<file>). Without a `split` column, rows go to the query split by a
+    stable hash of `group_by` (e.g. study_id, so all images of one study stay together) or of the path.
+    Images are letterboxed to `image_size` (resize="pad") or stretched (resize="stretch").
     """
 
     def __init__(self, root: str | Path, split: str = "archive", labels_csv: str | Path | None = None,
                  query_fraction: float = 0.1, max_samples: int | None = None, seed: int = 42,
-                 name: str = "local", image_size: int = 224):
+                 name: str = "local", image_size: int = 224, group_by: str | None = None,
+                 resize: str = "pad"):
         self.root = Path(root)
-        self.name, self.split, self.image_size = name, split, image_size
+        self.name, self.split, self.image_size, self.resize = name, split, image_size, resize
+        if resize not in ("pad", "stretch"):
+            raise ValueError("resize must be 'pad' or 'stretch'")
         if labels_csv:
             df = pd.read_csv(labels_csv)
             if "path" not in df or "label" not in df:
@@ -217,18 +237,29 @@ class FolderDataset(ImageDataset):
             df["report"] = ""
         df["report"] = df["report"].fillna("").astype(str)
         if "split" not in df:
-            df["split"] = ["query" if _stable_fraction(p) < query_fraction else "archive" for p in df["path"]]
+            if group_by and group_by not in df:
+                raise ValueError(f"group_by column {group_by!r} not in labels_csv")
+            keys = df[group_by].astype(str) if group_by else df["path"]
+            df["split"] = ["query" if _stable_fraction(k) < query_fraction else "archive" for k in keys]
         df["split"] = df["split"].replace({"train": "archive", "test": "query", "val": "query"})
         df = df[df["split"] == split].reset_index(drop=True)
+        self.extra_columns = [c for c in df.columns if c not in FOLDER_CORE_COLUMNS]
+        df[self.extra_columns] = df[self.extra_columns].fillna("").astype(str)
         self.df = df.iloc[subsample(len(df), max_samples, seed)].reset_index(drop=True)
 
     def __len__(self) -> int:
         return len(self.df)
 
-    def _load(self, i: int) -> tuple[Image.Image, dict]:
+    def file_path(self, i: int) -> Path:
         p = Path(self.df.at[i, "path"])
-        img, meta = load_image_file(p if p.is_absolute() else self.root / p)
-        img = img.convert("RGB").resize((self.image_size, self.image_size), Image.BILINEAR)
+        return p if p.is_absolute() else self.root / p
+
+    def _load(self, i: int) -> tuple[Image.Image, dict]:
+        img, meta = load_image_file(self.file_path(i))
+        if self.resize == "pad":
+            img = letterbox(img, self.image_size)
+        else:
+            img = img.convert("RGB").resize((self.image_size, self.image_size), Image.BILINEAR)
         return img, meta
 
     def get_array(self, i: int) -> np.ndarray:
@@ -237,9 +268,12 @@ class FolderDataset(ImageDataset):
     def __getitem__(self, i: int) -> Record:
         img, meta = self._load(i)
         row = self.df.iloc[i]
+        extra = {**{c: row[c] for c in self.extra_columns}, **meta,
+                 # original file, so the app can show it at full resolution (not for DICOM: it holds PHI)
+                 "image_path": "" if self.file_path(i).suffix.lower() in DICOM_EXTS else str(self.file_path(i))}
         return Record(item_id=f"{self.name}/{self.split}/{row['path']}", image=img,
                       label=str(row["label"]), dataset=self.name, split=self.split,
-                      report=row["report"], source=str(row["path"]), extra=meta)
+                      report=row["report"], source=str(row["path"]), extra=extra)
 
 
 # --------------------------------------------------------------------------- prepared store
@@ -266,21 +300,33 @@ class StoreDataset(ImageDataset):
 
     def __getitem__(self, i: int) -> Record:
         row = self.meta.iloc[i]
+        core = {"item_id", "dataset", "split", "label", "report", "source"}
         return Record(item_id=row["item_id"], image=Image.fromarray(self.get_array(i)),
                       label=row["label"], dataset=row["dataset"], split=row["split"],
-                      report=row["report"], source=row["source"])
+                      report=row["report"], source=row["source"],
+                      extra={k: v for k, v in row.items() if k not in core})
 
 
-def build_source(cfg_ds: dict, role: str, medmnist_root: Path, seed: int, image_size: int = 224) -> ImageDataset:
-    """Instantiate the dataset described by one entry of `config.yaml: datasets` for a role."""
+def build_source(cfg_ds: dict, role: str, roots: dict[str, Path], seed: int, image_size: int = 224) -> ImageDataset:
+    """Instantiate the dataset described by one entry of `config.yaml: datasets` for a role.
+
+    `roots` maps download caches: {"medmnist": ..., "iu_xray": ...}."""
     kind = cfg_ds["type"]
     max_n = cfg_ds.get("max_archive" if role == "archive" else "max_queries")
     if kind == "medmnist":
         split = cfg_ds["archive_split" if role == "archive" else "query_split"]
-        return MedMNISTDataset(cfg_ds["flag"], split, medmnist_root, size=cfg_ds.get("size", 224),
+        return MedMNISTDataset(cfg_ds["flag"], split, roots["medmnist"], size=cfg_ds.get("size", 224),
                                max_samples=max_n, seed=seed, name=cfg_ds["name"])
     if kind == "folder":
         return FolderDataset(cfg_ds["root"], split=role, labels_csv=cfg_ds.get("labels_csv"),
                              query_fraction=cfg_ds.get("query_fraction", 0.1), max_samples=max_n,
-                             seed=seed, name=cfg_ds["name"], image_size=image_size)
+                             seed=seed, name=cfg_ds["name"], image_size=image_size,
+                             group_by=cfg_ds.get("group_by"), resize=cfg_ds.get("resize", "pad"))
+    if kind == "iu_xray":
+        from .iu_xray import fetch_iu_xray
+
+        root = Path(cfg_ds.get("root") or roots["iu_xray"])
+        csv_path = fetch_iu_xray(root, query_fraction=cfg_ds.get("query_fraction", 0.05), seed=seed)
+        return FolderDataset(root / "images", split=role, labels_csv=csv_path, max_samples=max_n, seed=seed,
+                             name=cfg_ds["name"], image_size=image_size, resize=cfg_ds.get("resize", "pad"))
     raise ValueError(f"Unknown dataset type: {kind}")

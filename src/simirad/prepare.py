@@ -40,10 +40,14 @@ def write_store(ds: ImageDataset, img_path, meta_path, chunk: int = 512) -> None
             if a.shape != first.shape:
                 raise ValueError(f"Image {rec.source} has shape {a.shape}, expected {first.shape}")
             arr[i] = a
-            rows.append({k: getattr(rec, k) for k in ["item_id", "dataset", "split", "label", "report", "source"]})
+            rows.append({**{k: getattr(rec, k) for k in META_COLUMNS},
+                         **{k: str(v) for k, v in rec.extra.items()}})  # report fields, study_id, image_path...
     arr.flush()
     del arr
-    pd.DataFrame(rows, columns=META_COLUMNS).to_parquet(meta_path, index=False)
+    meta = pd.DataFrame(rows)
+    extra = [c for c in meta.columns if c not in META_COLUMNS]
+    meta[extra] = meta[extra].fillna("")
+    meta[META_COLUMNS + extra].to_parquet(meta_path, index=False)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -55,7 +59,8 @@ def main(argv: list[str] | None = None) -> None:
 
     cfg = load_config(args.config)
     set_seed(cfg.seed)
-    store_dir, medmnist_root = cfg.path("store_dir"), cfg.cache_path("medmnist")
+    store_dir = cfg.path("store_dir")
+    roots = {k: cfg.cache_path(k) for k in ("medmnist", "iu_xray") if k in cfg["cache"]}
     image_size = cfg["embedding"]["image_size"]
     for ds_cfg in cfg["datasets"]:
         if args.only and ds_cfg["name"] not in args.only:
@@ -65,7 +70,7 @@ def main(argv: list[str] | None = None) -> None:
             if img_path.exists() and meta_path.exists() and not args.force:
                 print(f"[prepare] {ds_cfg['name']}/{role}: exists, skipping")
                 continue
-            ds = build_source(ds_cfg, role, medmnist_root, cfg.seed, image_size)
+            ds = build_source(ds_cfg, role, roots, cfg.seed, image_size)
             ds.split = role  # stores are keyed by role, not by the source split name
             write_store(ds, img_path, meta_path)
             labels = pd.read_parquet(meta_path)["label"].value_counts()

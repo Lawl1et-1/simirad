@@ -42,3 +42,13 @@ def test_load_detects_metadata_mismatch(tmp_path, toy_archive):
     meta.iloc[:2].to_parquet(d / "metadata.parquet", index=False)
     with pytest.raises(ValueError, match="metadata"):
         SimiIndex.load(d)
+
+
+def test_merging_archives_with_and_without_report_columns_leaves_no_nan(toy_archive):
+    _, emb, meta = toy_archive
+    idx = SimiIndex(emb.shape[1])
+    idx.add(emb[:6], meta.iloc[:6])  # e.g. MedMNIST: no report columns
+    with_reports = meta.iloc[6:].assign(findings="Clear lungs.", study_id="S1")
+    idx.add(emb[6:], with_reports)
+    assert int(idx.meta.isna().sum().sum()) == 0
+    assert (idx.meta.loc[:5, "findings"] == "").all() and (idx.meta.loc[6:, "study_id"] == "S1").all()

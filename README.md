@@ -1,14 +1,25 @@
 # SimiRad: find similar past exams
 
 SimiRad is a research demo of **content-based medical image retrieval**. You give it a query image and it
-returns the *k* most visually similar exams from an indexed archive, with each exam's metadata (label or
-diagnosis, report text when the archive has one) and a cosine similarity score.
+returns the *k* most visually similar exams from an indexed archive. Each retrieved image is shown **next to
+its radiology report** when the archive has one (indication, findings, impression), with its label and a
+cosine similarity score.
 
-It is meant to **assist** a radiologist ("show me past cases that look like this one"). **It never diagnoses.**
+It is meant to **assist** a radiologist ("show me past cases that look like this one, and what was reported
+for them"). **It never diagnoses.** The reports belong to other, archived patients.
+
+Two kinds of data, for two jobs:
+
+* **MedMNIST v2** (ChestMNIST, PneumoniaMNIST, DermaMNIST) is the **quantitative benchmark**: its labels are
+  reliable ground truth for precision@k and mAP, but it has no clinical text.
+* **IU X-Ray** (Indiana University chest X-rays, Open-i) is the **realistic demo archive**: 7,470 chest
+  X-rays, each with its real, de-identified radiology report. That image + report pairing is what SimiRad
+  would index from an imaging center's own archive.
 
 > [!WARNING]
 > **Research prototype, not a medical device.** SimiRad has no regulatory clearance (CE/FDA) and must not be
-> used for clinical decisions. The labels of retrieved exams are not a prediction for the query.
+> used for clinical decisions. Retrieved reports and labels describe other patients; they are not a report or
+> a prediction for the query.
 > Indexing a real hospital archive requires **ethics / IRB approval**, a data-protection basis (e.g. GDPR),
 > and **anonymization** of every image *before* indexing (see [DICOM and anonymization](#dicom-and-anonymization)).
 
@@ -25,8 +36,58 @@ image ──► BiomedCLIP image encoder (ViT-B/16, 512-d) ──► L2-normaliz
 | Embeddings | [BiomedCLIP](https://huggingface.co/microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224) via `open_clip`, **image tower only**, L2-normalized, so inner product = cosine similarity |
 | Baseline | ImageNet ResNet50 (torchvision `IMAGENET1K_V2`), 2048-d pooled features, L2-normalized |
 | Index | FAISS `IndexFlatIP` (exact, default) or `IndexHNSWFlat` (approximate), saved to disk with a parquet metadata table |
-| UI | Gradio app "SimiRad": upload a PNG/JPG (or DICOM), get a top-k gallery with scores, a metadata table, and filters by archive and label |
-| Data | MedMNIST v2 at 224 px (ChestMNIST, PneumoniaMNIST, DermaMNIST): downloads without any login. A local PNG/JPG/DICOM folder can be plugged in through config |
+| UI | Gradio app "SimiRad": upload a PNG/JPG (or DICOM), get top-k **result cards**, each retrieved image next to its report, plus filters by archive and label, a zoomable image viewer and a metadata table |
+| Benchmark data | MedMNIST v2 at 224 px (ChestMNIST, PneumoniaMNIST, DermaMNIST), no login |
+| Demo archive | IU X-Ray (Open-i, NLM): chest X-rays + de-identified reports, no login, checksum-verified |
+| Your archive | Any PNG/JPG/DICOM folder + optional CSV of reports (same format as IU X-Ray), see below |
+
+## Demo archive with reports: IU X-Ray
+
+The [Indiana University Chest X-ray Collection](https://openi.nlm.nih.gov/faq) (Demner-Fushman et al.,
+JAMIA 2016), distributed by the U.S. National Library of Medicine through Open-i: **7,470 chest X-ray images**
+(frontal and lateral views) from **3,851 studies**, each with a de-identified radiology report
+(INDICATION, COMPARISON, FINDINGS, IMPRESSION) and MeSH tags such as `Opacity/lung/base/left/mild`.
+Public download, no login.
+
+`simirad-prepare` fetches it automatically (or run `simirad-fetch-iu` on its own) into `cache.iu_xray`:
+
+1. **Download.** `NLMCXR_png.tgz` (1.36 GB) and `NLMCXR_reports.tgz` (1.1 MB). Open-i throttles every
+   connection (10-60 KB/s), so SimiRad downloads 4 MB chunks over parallel connections and can resume.
+2. **Verify.** Open-i publishes **no checksum files** (its HTTP ETag only encodes size and date), so a
+   download is accepted only if (a) its byte size matches; (b) the whole gzip stream decompresses and matches
+   the **CRC-32 and length in the gzip trailer**, a checksum the publisher wrote when the archive was made
+   (it also catches any error in reassembling a parallel download); (c) its SHA-256 matches the value pinned
+   in `src/simirad/iu_xray.py`, taken on 2026-12-17 from copies that passed (b) (two independent downloads of
+   the reports archive gave the same hash); and (d) it holds exactly the 7,470 PNG / 3,955 XML files that
+   Open-i states.
+
+   | File | Bytes | gzip CRC-32 | SHA-256 |
+   |---|---|---|---|
+   | `NLMCXR_png.tgz` | 1,360,814,128 | `76989a7f` | `baf3abfe19ba5d58efe69002aed1e71aa2e6d5efb3238db9adcac210ad44bdf2` |
+   | `NLMCXR_reports.tgz` | 1,112,632 | `408af444` | `8fb6de7eec73d8c3665067ad4bb003ccd57f971ae316d2642e1627ac7268667a` |
+
+3. **Extract safely** (tar `data` filter: no absolute paths, `..`, links or devices) and **parse the XML
+   reports** into `iu_xray.csv`, one row per image: `path, label, report, split, study_id, indication,
+   comparison, findings, impression, mesh`. This is SimiRad's generic "folder + CSV" format, the same one you
+   would export from your own archive.
+
+| | Studies | Images |
+|---|---|---|
+| Archive (indexed, shown in the app) | 3,683 | 7,142 |
+| Held-out queries (app examples) | 168 | 328 |
+
+Whole studies are held out (a seeded hash of the study id), so a study's frontal and lateral views are never
+split between archive and queries. The label is `normal` / `abnormal` / `not indexed`, derived from the
+report's MeSH tags. It is **only used for filtering** in the app (4,602 abnormal, 2,696 normal and 172
+not-indexed images), never for benchmarking. Images are letterboxed to 224 px for the encoder (aspect ratio
+kept, nothing cropped), and the app displays the original PNG.
+
+**Scope.** IU X-Ray is a small, single-modality demo set (chest X-rays from one U.S. hospital network). It is
+not a validation set, and SimiRad makes **no claim of large-scale or clinical validation** from it.
+
+**Licence.** CC BY-NC-ND 4.0 (attribution, **non-commercial**, no derivatives). The images and reports are
+downloaded by each user and are not redistributed in this repo, except for the downscaled screenshot in this
+README (attribution below the image).
 
 ## Setup
 
@@ -39,7 +100,7 @@ pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorc
 pip install -e ".[dev]"
 ```
 
-Everything runs on a CUDA GPU if one is available, otherwise on CPU (embedding the ~43k images then takes
+Everything runs on a CUDA GPU if one is available, otherwise on CPU (embedding the ~42k images then takes
 longer, but searching stays fast).
 
 ### Where files go (`config.yaml: cache`)
@@ -55,15 +116,25 @@ Each step reads `config.yaml` (seed, datasets, subsampling, model, index type) a
 re-running a step skips work that is already done.
 
 ```powershell
-simirad-prepare                  # download MedMNIST (224 px), subsample, write memory-mapped image stores + metadata
+simirad-prepare                  # download MedMNIST + IU X-Ray, verify, write memory-mapped image stores + metadata
 simirad-embed                    # embed archive + query splits with BiomedCLIP and ResNet50 -> .npy cache
 simirad-index                    # build the FAISS index (default: BiomedCLIP, flat) -> indexes/biomedclip_flat/
 simirad-index --type hnsw        # optional approximate index
-simirad-eval                     # P@1/5/10 + mAP, combined-index benchmark, qualitative figure -> results/
+simirad-eval                     # MedMNIST benchmark: P@1/5/10, mAP, CIs, combined index, figure -> results/
 simirad-app                      # http://127.0.0.1:7860
+simirad-fetch-iu                 # optional: only download + verify + convert IU X-Ray (--verify-only to re-check)
 ```
 
-![SimiRad Gradio app](results/app_screenshot.jpg)
+![SimiRad result cards: each retrieved chest X-ray next to its report](results/app_screenshot.jpg)
+
+<sub>Top-3 result cards for a held-out IU X-Ray query, rendered with the app's own search and card code
+(`SimiRadService.search` + `render_cards`). Images and reports: Indiana University Chest X-ray Collection,
+Open-i / U.S. National Library of Medicine, [CC BY-NC-ND 4.0](http://creativecommons.org/licenses/by-nc-nd/4.0/),
+shown downscaled.</sub>
+
+In the app, the archive filter starts on IU X-Ray (`app.default_datasets`), so results come with reports.
+Each card says the report belongs to **a different, archived patient**. Clear the filter to search all
+archives. MedMNIST results show their label only.
 
 Every command takes `--config path/to/config.yaml`. `prepare`, `embed` and `eval` also take `--only <dataset ...>`.
 
@@ -72,6 +143,7 @@ Every command takes `--config path/to/config.yaml`. `prepare`, `embed` and `eval
 ```python
 import simirad
 from simirad.config import load_config
+from simirad.data import letterbox
 from simirad.embed import get_encoder
 from simirad.index import SimiIndex
 from PIL import Image
@@ -79,8 +151,9 @@ from PIL import Image
 cfg = load_config()
 index = SimiIndex.load("indexes/biomedclip_flat")
 encoder = get_encoder("biomedclip", cfg)
-query = encoder.encode([Image.open("my_query.png")])[0]
-print(index.search(query, k=5, datasets=["chestmnist"])[["rank", "score", "label", "item_id"]])
+query = encoder.encode([letterbox(Image.open("my_query.png"), 224)])[0]  # same preprocessing as the archive
+hits = index.search(query, k=5, datasets=["iu_xray"])
+print(hits[["rank", "score", "label", "study_id", "impression"]])
 ```
 
 ### Plug in a local archive (PNG/JPG/DICOM)
@@ -91,14 +164,18 @@ Add an entry under `datasets:` in `config.yaml`:
   - name: local_archive
     type: folder
     root: D:/path/to/archive        # root/<label>/<files>, or give a CSV:
-    labels_csv: null                # columns: path,label[,report][,split]   (split: archive|query|train|test)
-    query_fraction: 0.1             # used when there is no split column (stable hash of the path)
+    labels_csv: null                # columns: path,label[,report][,split] + any metadata columns
+    query_fraction: 0.1             # used when there is no split column
+    group_by: study_id              # hash this column (not the path), so a study is never split
+    benchmark: false                # keep it out of the P@k tables
     max_archive: null
     max_queries: null
 ```
 
+The CSV can carry the report as one free-text `report` column, or as separate `indication`, `comparison`,
+`findings` and `impression` columns (like IU X-Ray), plus anything else (e.g. `study_id`). Every extra
+column is kept in the index metadata. The app shows the report next to the image, escaped as plain text.
 Then run `simirad-prepare --only local_archive`, `simirad-embed --only local_archive` and `simirad-index`.
-Reports from the CSV are stored in the metadata table and shown in the app.
 
 ### DICOM and anonymization
 
@@ -116,6 +193,9 @@ Pixel data is converted with the modality and VOI LUTs (MONOCHROME1 is inverted)
 **Text burned into the pixels is not removed.** That still needs a separate review.
 
 ## Results
+
+The benchmark uses **MedMNIST only** (IU X-Ray has `benchmark: false`: it is the demo archive, and its
+normal/abnormal tags are too coarse to serve as retrieval ground truth).
 
 **Protocol.** For each dataset the held-out **test** split is the query set, and it is searched against
 that dataset's **train** split (the archive). A retrieved exam is relevant if its label equals the query's
@@ -151,12 +231,13 @@ Full tables: [`results/results.md`](results/results.md).
 **ChestMNIST with relaxed relevance** (a hit if the exams share at least one finding, or both are "no finding"):
 chance 0.353 · ResNet50 P@10 0.422 / mAP 0.379 · **BiomedCLIP P@10 0.440 / mAP 0.411**.
 
-**One combined index** (all 31,715 archive exams, as the app uses it, 2,624 queries):
+**One combined index** over the three MedMNIST archives (31,715 exams, 2,624 queries), as in the app, whose
+index also holds the 7,142 IU X-Ray images:
 
 | Model | P@10 (dataset and label match) | same-archive@10 | Flat ms/query | HNSW ms/query | HNSW recall@10 |
 |---|---|---|---|---|---|
-| ResNet50 | 0.581 | 0.988 | 24.4 | 1.07 | 0.999 |
-| **BiomedCLIP** | **0.607** | **0.990** | **6.0** | **0.44** | 0.999 |
+| ResNet50 | 0.581 | 0.988 | 23.9 | 1.03 | 0.999 |
+| **BiomedCLIP** | **0.607** | **0.990** | **6.2** | **0.45** | 0.999 |
 
 What the numbers say:
 
@@ -188,7 +269,11 @@ The tests cover embedding shape, dtype and L2 normalization (a toy encoder, plus
 weights are cached), index save/load round-trips for flat and HNSW, search correctness on a small synthetic
 set (self-match with score 1, agreement with brute force, unseen queries finding their own class,
 label/dataset filters), the metric maths checked against hand-computed values, DICOM anonymization (patient,
-private and nested tags are gone; the written file no longer contains the name or MRN), and the folder loader.
+private and nested tags are gone; the written file no longer contains the name or MRN), the folder loader
+(report columns carried into the store, study-level splits, aspect-preserving letterbox), IU X-Ray parsing
+(sections, MeSH labels, one row per image, no study split across archive and queries), checksum checks,
+the tar extractor against path-traversal / absolute-path / symlink members, the chunked downloader
+(including resume) against a local Range server, and HTML escaping of reports in the result cards.
 
 ## Project layout
 
@@ -198,11 +283,12 @@ src/simirad/
   config.py              config loading, cache/temp routing, seeding, device selection
   data.py                MedMNIST / folder / prepared-store datasets (one interface)
   dicom_io.py            DICOM reading + anonymization
+  iu_xray.py             IU X-Ray: download, checksum verification, safe extraction, XML reports -> CSV
   prepare.py             step 1: build memory-mapped image stores + metadata
   embed.py               encoders (BiomedCLIP, ResNet50, toy) + step 2: cached embeddings
   index.py               SimiIndex (FAISS flat/HNSW + metadata, save/load, filters) + step 3
   evaluate.py            P@k, mAP, chance level, combined-index benchmark, figure
-  app.py                 Gradio UI
+  app.py                 Gradio UI (result cards: image + report)
 tests/                   pytest suite
 results/                 results.md / results.csv / combined_index.csv / qualitative.png
 ```
@@ -222,25 +308,35 @@ results/                 results.md / results.csv / combined_index.csv / qualita
   frame of a multi-frame object.
 * **Off-the-shelf encoder.** BiomedCLIP is not fine-tuned for retrieval on these archives. Fine-tuning,
   multi-view fusion or region-level retrieval could do better.
-* **No report text** in MedMNIST. The report column is wired through and shown when a folder archive's CSV has one.
+* **No report text** in MedMNIST: its results show a label only.
+* **IU X-Ray is a demo, not a validation.** About 7.5k images from about 3.9k studies, one modality (chest
+  X-ray), one U.S. hospital network, and studies from the 2010s. Retrieval quality on it is not measured
+  quantitatively, because its only labels are coarse MeSH-derived normal/abnormal tags. Reports are
+  de-identified (`XXXX` replaces removed words), 514 studies have no FINDINGS section, and SimiRad does not
+  tell frontal from lateral views (a query usually retrieves its own view type, since the two look different).
+* **Anchoring risk.** Showing other patients' reports next to similar images can anchor a reader. Visual
+  similarity is not diagnostic similarity: a near-identical image can carry a different report.
 * **HNSW is approximate.** It can miss true neighbours, and it can return fewer than *k* results under a very
   restrictive filter.
 * **Licences.** MedMNIST is CC BY 4.0, but DermaMNIST derives from HAM10000 (CC BY-NC 4.0, non-commercial).
-  The only dataset images in this repo are the thumbnails in `results/qualitative.png` and
-  `results/app_screenshot.jpg` (MedMNIST v2,
-  Yang et al. 2023: ChestMNIST from NIH ChestX-ray14, PneumoniaMNIST from Kermany et al. 2018,
-  DermaMNIST from HAM10000). The datasets themselves are downloaded by `simirad-prepare`.
+  IU X-Ray is CC BY-NC-ND 4.0: **non-commercial use only**, so check before using it outside research
+  (e.g. in a commercial setting). The only dataset images in this repo are the thumbnails in
+  `results/qualitative.png` (MedMNIST v2, Yang et al. 2023: ChestMNIST from NIH ChestX-ray14, PneumoniaMNIST
+  from Kermany et al. 2018, DermaMNIST from HAM10000) and the downscaled IU X-Ray screenshot
+  `results/app_screenshot.jpg`. The datasets themselves are downloaded by `simirad-prepare`.
 
 ## Disclaimer
 
 SimiRad is a **research prototype** for exploring image retrieval. It is **not a medical device**. It is not
 validated for clinical use and must not be used to diagnose, treat or triage patients. Retrieved exams and
-their labels are shown as context for a qualified reader, who stays responsible for every interpretation.
+their reports and labels are shown as context for a qualified reader, who stays responsible for every
+interpretation.
 Using SimiRad on real patient archives requires approval from an **ethics committee / IRB**, a lawful basis
 under the applicable data-protection law, and **anonymization** of all images and metadata before indexing.
 
 ## Acknowledgements
 
+* IU X-Ray: Demner-Fushman D. et al., *Preparing a collection of radiology examinations for distribution and retrieval*, J Am Med Inform Assoc 23(2):304-310, 2016. Data: Open-i, U.S. National Library of Medicine, CC BY-NC-ND 4.0.
 * MedMNIST v2: Yang et al., *MedMNIST v2: A large-scale lightweight benchmark for 2D and 3D biomedical image classification*, Scientific Data 2023.
 * BiomedCLIP: Zhang et al., *BiomedCLIP: a multimodal biomedical foundation model pretrained from fifteen million scientific image-text pairs*, 2023.
 * FAISS: Douze et al., *The Faiss library*, 2024.

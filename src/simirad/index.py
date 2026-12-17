@@ -51,7 +51,11 @@ class SimiIndex:
         if not np.allclose(norms, 1.0, atol=1e-3):
             raise ValueError("embeddings must be L2-normalized (inner product = cosine)")
         self.index.add(emb)
-        self.meta = pd.concat([self.meta, meta.reset_index(drop=True)], ignore_index=True)
+        merged = pd.concat([self.meta, meta.reset_index(drop=True)], ignore_index=True)
+        # datasets without reports get "" (not NaN) in report/study columns; covers object and pandas>=3 'str'
+        text_cols = [c for c in merged.columns if not pd.api.types.is_numeric_dtype(merged[c])]
+        merged[text_cols] = merged[text_cols].fillna("")
+        self.meta = merged
 
     # ------------------------------------------------------------------ search
     def _selector_params(self, labels=None, datasets=None):

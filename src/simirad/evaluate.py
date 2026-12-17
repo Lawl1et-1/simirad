@@ -23,6 +23,11 @@ from .data import StoreDataset, store_paths
 from .embed import load_embeddings
 
 
+def benchmark_datasets(cfg: Config) -> list[dict]:
+    """Datasets used for the quantitative benchmark (config `benchmark: false` excludes demo archives)."""
+    return [d for d in cfg["datasets"] if d.get("benchmark", True)]
+
+
 def multi_hot(labels, sep: str = " + ") -> np.ndarray:
     """Label strings like 'effusion + mass' -> multi-hot rows. 'no finding' is its own column, so two
     'no finding' exams match each other but never an exam with a finding."""
@@ -122,7 +127,7 @@ def combined_benchmark(cfg: Config, models: list[str], k: int = 10, n_latency: i
     rows = []
     for m in models:
         A, Q, a_ds, a_lab, q_ds, q_lab = [], [], [], [], [], []
-        for ds_cfg in cfg["datasets"]:
+        for ds_cfg in benchmark_datasets(cfg):
             name = ds_cfg["name"]
             A.append(load_embeddings(cfg, m, name, "archive"))
             Q.append(load_embeddings(cfg, m, name, "query"))
@@ -173,7 +178,7 @@ def qualitative_figure(cfg: Config, models: list[str], out_path, k: int = 5, onl
     store_dir = cfg.path("store_dir")
     rng = np.random.default_rng(cfg.seed)
     rows = []
-    for ds_cfg in cfg["datasets"]:
+    for ds_cfg in benchmark_datasets(cfg):
         name = ds_cfg["name"]
         if only and name not in only:
             continue
@@ -229,7 +234,7 @@ def main(argv: list[str] | None = None) -> None:
     ks = tuple(cfg["eval"]["ks"])
     store_dir, results_dir = cfg.path("store_dir"), cfg.path("results_dir")
     rows, relaxed_rows, per_query = [], [], {}
-    for ds_cfg in cfg["datasets"]:
+    for ds_cfg in benchmark_datasets(cfg):
         name = ds_cfg["name"]
         if args.only and name not in args.only:
             continue

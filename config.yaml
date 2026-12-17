@@ -8,6 +8,7 @@ cache:
   huggingface: D:/cache/huggingface   # -> HF_HOME (BiomedCLIP weights)
   torch: D:/cache/torch               # -> TORCH_HOME (ResNet50 ImageNet weights)
   medmnist: D:/cache/medmnist         # MedMNIST npz download dir, passed as root= to the loaders
+  iu_xray: D:/cache/iu_xray           # IU X-Ray (Open-i) archives, extracted PNGs, XML reports, CSV
   tmp: D:/cache/tmp                   # -> TMP, TEMP, TMPDIR, GRADIO_TEMP_DIR
   matplotlib: D:/cache/matplotlib     # -> MPLCONFIGDIR (font cache)
 
@@ -17,8 +18,9 @@ paths:
   index_dir: indexes
   results_dir: results
 
-# Each source yields an "archive" split (indexed) and a "query" split (held out, used for eval).
+# Each source yields an "archive" split (indexed) and a "query" split (held out: eval / app examples).
 # max_* subsample with the global seed; null = use everything.
+# benchmark: false keeps a source out of the P@k / mAP tables (MedMNIST is the quantitative benchmark).
 datasets:
   - name: chestmnist
     type: medmnist
@@ -44,13 +46,26 @@ datasets:
     query_split: test
     max_archive: null
     max_queries: 1000
+  # Realistic demo archive: chest X-rays WITH their real (de-identified) radiology reports.
+  # Open-i / NLM, public, no login, CC BY-NC-ND 4.0. Downloaded, checksum-verified and converted
+  # automatically by simirad-prepare (or simirad-fetch-iu). Labels (normal/abnormal from the reports'
+  # MeSH tags) are only used for filtering, not for benchmarking.
+  - name: iu_xray
+    type: iu_xray
+    query_fraction: 0.05      # whole studies held out (frontal + lateral never split): app examples
+    max_archive: null
+    max_queries: null
+    benchmark: false
   # Plug in a local archive (PNG/JPG/DICOM). Layout: root/<label>/<files> or a labels.csv
-  # with columns path,label[,report][,split]. DICOM files are anonymized on load.
+  # with columns path,label[,report][,split] plus any metadata (e.g. study_id, findings, impression).
+  # DICOM files are anonymized on load. Images are letterboxed (aspect ratio kept).
   # - name: local_archive
   #   type: folder
   #   root: D:/path/to/archive
   #   labels_csv: null
   #   query_fraction: 0.1
+  #   group_by: study_id      # keep all images of a study in the same split
+  #   benchmark: false
   #   max_archive: null
   #   max_queries: null
 
@@ -82,5 +97,6 @@ app:
   model: biomedclip
   index_type: flat
   top_k: 5
+  default_datasets: [iu_xray]   # archive pre-selected in the UI (the one with reports); empty = all
   server_name: 127.0.0.1
   server_port: 7860
