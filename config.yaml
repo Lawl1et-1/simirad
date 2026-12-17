@@ -168,5 +168,6 @@ app:
   index_type: flat
   top_k: 5
   default_datasets: []          # source filter pre-selected in the UI; empty = all sources
+  example_datasets: [iu_xray, nih_cxr14, kermany]  # example queries (publishable sources only: no NLM TB images)
   server_name: 127.0.0.1
   server_port: 7860

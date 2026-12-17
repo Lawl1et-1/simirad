@@ -26,9 +26,12 @@ def test_cards_show_report_next_to_image_and_escape_text():
     assert "<b>Findings:</b>" in html and "<b>Impression:</b>" in html and "<b>Indication:</b>" in html
     assert "a different patient" in html                                  # never confused with the query
     assert "study CXR12" in html and "0.912" in html and "IU X-Ray" in html
-    assert "No report in this archive" in html                            # MedMNIST row: label only
+    assert "No report in this source" in html                             # MedMNIST row: label only
+    assert html.index("Report of this archived exam") < html.index("sr-labels")  # report first, then labels
     assert "Line one<br>Line &lt;two&gt;" in html                         # generic free-text report
-    assert "<b>MeSH:</b> Cardiomegaly/mild" in html
+    assert "MeSH: Cardiomegaly/mild" in html
+    assert "alt='Retrieved exam 1, chest X-ray, IU X-Ray (Open-i)" in html  # descriptive alt text
+    assert "opacity" not in html                                          # muted text via theme colours, not opacity
 
 
 def test_respond_answers_refuses_and_reports(tmp_path):

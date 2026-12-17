@@ -17,6 +17,7 @@ from pathlib import Path
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")  # no telemetry from a medical demo
 
 import gradio as gr
+from starlette.middleware import Middleware
 import numpy as np
 import pandas as pd
 from PIL import Image
@@ -28,11 +29,11 @@ from .guard import GUARD_FILE, Guard, Outcome, guarded_search
 from .index import SimiIndex, index_dir
 
 DISCLAIMER = (
-    "**Research prototype - not a medical device.** SimiRad retrieves visually similar archived exams to "
-    "assist a radiologist. It does not diagnose. Retrieved reports and labels describe *other patients* and "
-    "are not a report or a prediction for the query. Do not upload identifiable patient data; using a real "
-    "archive requires ethics approval and anonymization."
+    "**Research prototype, not a medical device.** SimiRad retrieves visually similar archived exams to assist a "
+    "radiologist; it does not diagnose. Retrieved reports and labels describe other patients, not the query. Do not "
+    "upload identifiable patient data; using a real archive requires ethics approval and anonymization."
 )
+TAGLINE = "Find similar past chest X-ray exams in a multi-institution archive, shown with their reports."
 DATASET_NAMES = {"iu_xray": "IU X-Ray (Open-i)", "nih_cxr14": "NIH ChestX-ray14", "kermany": "Kermany pediatric",
                  "montgomery": "Montgomery TB", "shenzhen": "Shenzhen TB",
                  "chestmnist": "ChestMNIST", "pneumoniamnist": "PneumoniaMNIST",
@@ -42,6 +43,79 @@ REPORT_FIELDS = (("indication", "Indication"), ("comparison", "Comparison"), ("f
 TABLE_COLUMNS = ["rank", "score", "dataset", "institution", "view", "finding_labels", "label", "patient_id",
                  "study_id", "item_id"]
 DISPLAY_SIZE = 512  # longest side of result images
+EMPTY_STATE = ("Upload a chest X-ray or pick an example, then press <strong>Find similar exams</strong>. The most similar "
+               "archived exams appear here, each next to its report when the source has one.")
+LOCALE_PIN = (b"<script>(function(){try{var g=function(v){return{get:function(){return v},configurable:true}};"
+              b"Object.defineProperty(navigator,'language',g('en-US'));"
+              b"Object.defineProperty(navigator,'languages',g(['en-US','en']));}catch(e){}})();</script>")
+
+
+class EnglishUI:
+    """ASGI middleware: the UI is English only. Gradio localizes its built-in labels ("Drop Image Here", "Clear",
+    ...) from navigator.language when it starts, and its own `head=` HTML is injected later from JavaScript, too
+    late to change that. So the served HTML page gets a tiny script at the top of <head> that pins the browser
+    language to en-US before Gradio's scripts run. Other responses pass through untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "GET":
+            return await self.app(scope, receive, send)
+        state = {"start": None, "html": False, "body": []}
+
+        async def wrapped(message):
+            if message["type"] == "http.response.start":
+                headers = {k.lower(): v for k, v in message.get("headers", [])}
+                state["html"] = (headers.get(b"content-type", b"").startswith(b"text/html")
+                                 and b"content-encoding" not in headers)
+                if not state["html"]:
+                    return await send(message)
+                state["start"] = message
+                return None
+            if not state["html"]:
+                return await send(message)
+            state["body"].append(message.get("body", b""))
+            if message.get("more_body"):
+                return None
+            body = b"".join(state["body"]).replace(b"<head>", b"<head>" + LOCALE_PIN, 1)
+            start = state["start"]
+            headers = [(k, v) for k, v in start.get("headers", []) if k.lower() != b"content-length"]
+            headers.append((b"content-length", str(len(body)).encode()))
+            await send({**start, "headers": headers})
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+
+        return await self.app(scope, receive, wrapped)
+
+
+CSS = """
+:root { --sr-muted: #4b5563; }           /* 7.6:1 on white */
+.dark { --sr-muted: #c9ced6; }           /* 10:1 on Gradio's dark background */
+.gradio-container { max-width: 1480px !important; padding-bottom: 76px !important; }
+#sr-header h1 { font-size: 1.55rem; line-height: 1.2; margin: 0; }
+#sr-header p { margin: .2rem 0 0; color: var(--sr-muted); }
+#sr-footer { position: fixed; left: 0; right: 0; bottom: 0; z-index: 60; margin: 0; padding: 7px 24px;
+  font-size: .78rem; line-height: 1.4; text-align: center; color: var(--sr-muted);
+  background: var(--background-fill-primary); border-top: 1px solid var(--border-color-primary); }
+#sr-footer strong { color: var(--body-text-color); }
+#sr-search button, button#sr-search { font-size: 1.05rem; }
+#sr-examples .caption-label { font-size: .72rem; }
+.sr-empty { color: var(--sr-muted); padding: 14px 2px; max-width: 46em; }
+.sr-card { display: flex; gap: 16px; align-items: flex-start; padding: 12px; margin: 0 0 12px;
+  border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg); background: var(--background-fill-primary); }
+.sr-media { flex: none; width: 240px; max-width: 38%; display: flex; flex-direction: column; gap: 6px; }
+.sr-media img { width: 100%; height: auto; border-radius: var(--radius-md); background: #000; display: block; }
+.sr-body { flex: 1; min-width: 0; line-height: 1.45; }
+.sr-head { font-weight: 600; }
+.sr-meta, .sr-labels { font-size: .85rem; color: var(--sr-muted); margin-top: 3px; }
+.sr-labels { margin-top: 10px; }
+.sr-note { font-size: .8rem; color: var(--sr-muted); margin: 10px 0 2px; }
+.sr-report p { margin: 4px 0; }
+.sr-noreport { margin: 10px 0 0; color: var(--sr-muted); font-style: italic; }
+.sr-pill { display: inline-block; padding: 0 8px; margin-right: 6px; border-radius: 999px; font-size: .8rem;
+  border: 1px solid var(--border-color-primary); color: var(--body-text-color); }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+"""
 
 
 def _text(row, key: str) -> str:
@@ -55,47 +129,55 @@ def image_data_uri(img: Image.Image, quality: int = 90) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def render_cards(results: pd.DataFrame, images: list[Image.Image]) -> str:
-    """One card per retrieved exam: image on the left, its report on the right. All text is HTML-escaped
-    (reports are data, never markup)."""
-    pill = ("display:inline-block;padding:1px 8px;border-radius:999px;font-size:.85em;"
-            "border:1px solid rgba(128,128,128,.5)")
+def _alt(r) -> str:
+    """Screen-reader description of a retrieved exam."""
+    ds = _text(r, "dataset")
+    view = _text(r, "view")
+    bits = [f"Retrieved exam {int(r['rank'])}", f"{view} chest X-ray" if view not in ("", "unknown") else "chest X-ray",
+            DATASET_NAMES.get(ds, ds)]
+    if _text(r, "finding_labels"):
+        bits.append(f"findings: {_text(r, 'finding_labels')}")
+    return ", ".join(bits)
+
+
+def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: list | None = None) -> str:
+    """One card per retrieved exam: image on the left; on the right the report first (when the source has one),
+    then source, view, demographics and labels. All text is HTML-escaped: reports are data, never markup.
+    `overlays`: optional (result_heatmap_image, query_heatmap_image) per card."""
     cards = []
-    for (_, r), img in zip(results.iterrows(), images):
+    for i, ((_, r), img) in enumerate(zip(results.iterrows(), images)):
         ds = _text(r, "dataset")
-        head = (f"<b>#{int(r['rank'])}</b> &middot; similarity <b>{float(r['score']):.3f}</b> &middot; "
+        head = (f"#{int(r['rank'])} &middot; similarity {float(r['score']):.3f} &middot; "
                 f"{escape(DATASET_NAMES.get(ds, ds))}")
-        if _text(r, "study_id"):
-            head += f" &middot; study {escape(_text(r, 'study_id'))}"
-        head += f" &middot; <span style='{pill}'>{escape(_text(r, 'label'))}</span>"
         meta_bits = [b for b in (_text(r, "institution") + (f", {_text(r, 'country')}" if _text(r, "country") else ""),
                                  f"{_text(r, 'view')} view" if _text(r, "view") not in ("", "unknown") else "",
-                                 f"{_text(r, 'sex')} {_text(r, 'age')}".strip()) if b]
-        if meta_bits:
-            head += ("<div style='font-size:.85em;opacity:.75;margin-top:.15em'>"
-                     + " &middot; ".join(escape(b) for b in meta_bits) + "</div>")
-        sections = [f"<p style='margin:.3em 0'><b>{title}:</b> {escape(_text(r, key))}</p>"
-                    for key, title in REPORT_FIELDS if _text(r, key)]
-        if not sections and _text(r, "report"):  # generic archive: free-text report
-            sections = ["<p style='margin:.3em 0'>" + escape(_text(r, "report")).replace("\n", "<br>") + "</p>"]
+                                 f"{_text(r, 'sex')} {_text(r, 'age')}".strip(),
+                                 f"study {_text(r, 'study_id')}" if _text(r, "study_id") else "") if b]
+        sections = [f"<p><b>{title}:</b> {escape(_text(r, key))}</p>" for key, title in REPORT_FIELDS if _text(r, key)]
+        if not sections and _text(r, "report"):  # generic archive or clinical note: free text
+            sections = ["<p>" + escape(_text(r, "report")).replace("\n", "<br>") + "</p>"]
         if sections:
-            body = ("<div style='font-size:.8em;opacity:.7;margin:.35em 0 .2em'>Report of this archived exam "
-                    "(a different patient), not a report of your query.</div>" + "".join(sections))
+            report = ("<div class='sr-note'>Report of this archived exam (a different patient), not a report of your "
+                      "query.</div><div class='sr-report'>" + "".join(sections) + "</div>")
         else:
-            body = ("<p style='margin:.5em 0;opacity:.8'><i>No report in this archive</i> "
-                    f"(label only: {escape(_text(r, 'label'))}).</p>")
+            report = "<p class='sr-noreport'>No report in this source</p>"
+        labels = f"<span class='sr-pill'>{escape(_text(r, 'label'))}</span>" if _text(r, "label") else ""
         if _text(r, "finding_labels"):
-            body += (f"<p style='margin:.3em 0;font-size:.85em;opacity:.8'><b>Findings (common vocabulary):</b> "
-                     f"{escape(_text(r, 'finding_labels'))}</p>")
+            labels += f"Findings: {escape(_text(r, 'finding_labels'))}"
         if _text(r, "mesh"):
-            body += f"<p style='margin:.3em 0;font-size:.85em;opacity:.8'><b>MeSH:</b> {escape(_text(r, 'mesh'))}</p>"
-        cards.append(
-            "<div style='display:flex;gap:16px;align-items:flex-start;padding:12px;margin:0 0 12px;"
-            "border:1px solid rgba(128,128,128,.35);border-radius:10px'>"
-            f"<img src='{image_data_uri(img)}' alt='retrieved exam {int(r['rank'])}' "
-            "style='width:260px;max-width:40%;height:auto;border-radius:6px;flex:none;background:#000'>"
-            f"<div style='flex:1;min-width:0;line-height:1.45'>{head}{body}</div></div>")
-    return "<div>" + "".join(cards) + "</div>"
+            labels += f" &middot; MeSH: {escape(_text(r, 'mesh'))}"
+        media = f"<img src='{image_data_uri(img)}' alt='{escape(_alt(r), quote=True)}'>"
+        if overlays and overlays[i] is not None:
+            res_heat, q_heat = overlays[i]
+            media = (f"<img src='{image_data_uri(res_heat)}' alt='{escape(_alt(r), quote=True)}, with similarity heatmap'>"
+                     f"<img src='{image_data_uri(q_heat)}' alt='Query image with similarity heatmap for match "
+                     f"{int(r['rank'])}'><div class='sr-meta'>Top: this exam. Bottom: your query. Highlighted: regions "
+                     "that drove the model's similarity (an explanation of the model, not a finding).</div>")
+        cards.append(f"<article class='sr-card' aria-label='Result {int(r['rank'])}'><div class='sr-media'>{media}</div>"
+                     f"<div class='sr-body'><div class='sr-head'>{head}</div>"
+                     f"<div class='sr-meta'>{escape(' · '.join(meta_bits))}</div>{report}"
+                     f"<div class='sr-labels'>{labels}</div></div></article>")
+    return "<div class='sr-results'>" + "".join(cards) + "</div>"
 
 
 class SimiRadService:
@@ -170,18 +252,26 @@ class SimiRadService:
         return self.run(image, k, datasets, labels).results
 
     def describe(self) -> str:
-        counts = self.index.meta["dataset"].value_counts()
-        parts = " · ".join(f"{DATASET_NAMES.get(d, d)} {n:,}" for d, n in counts.items())
-        n_reports = int((self.index.meta.get("report", pd.Series(dtype=str)).astype(str).str.len() > 0).sum())
-        text = (f"Archive: **{len(self.index):,} images** ({parts}), **{n_reports:,} with a report** · "
-                f"encoder **{self.encoder.name}** ({self.encoder.dim}-d, L2-normalized) · FAISS "
-                f"**{self.index.index_type}** · similarity = cosine")
+        """Markdown for the 'About this archive' accordion: archive, guard and model details."""
+        meta = self.index.meta
+        counts = meta["dataset"].value_counts()
+        inst = meta.groupby("dataset")["institution"].first() if "institution" in meta else {}
+        n_reports = int((meta.get("report", pd.Series(dtype=str)).astype(str).str.len() > 0).sum())
+        rows = "\n".join(f"| {DATASET_NAMES.get(d, d)} | {inst[d] if d in inst else ''} | {n:,} |" for d, n in counts.items())
+        md = (f"**Archive.** {len(self.index):,} images from {len(counts)} sources, {n_reports:,} with a report or "
+              f"clinical note.\n\n| Source | Institution | Images |\n|---|---|---|\n{rows}\n\n")
         if self.guard is None:
-            return text + "  \n**Guard disabled (--no-guard): irrelevant or unsupported results can be shown.**"
-        sims = ", ".join(f"{DATASET_NAMES.get(d, d)} {t:.3f}" for d, t in sorted(self.guard.sim_thresholds.items()))
-        return (text + f"  \nGuard: only **{self.guard.supported_types()}** images are accepted (image-type threshold "
-                f"{self.guard.type_threshold:.3f}), and matches below the similarity threshold of their archive "
-                f"({sims}) are hidden. Thresholds calibrated on held-out validation images (alpha = {self.guard.alpha}).")
+            md += "**Guard disabled (--no-guard): irrelevant or unsupported results can be shown.**\n\n"
+        else:
+            sims = ", ".join(f"{DATASET_NAMES.get(d, d)} {t:.3f}" for d, t in sorted(self.guard.sim_thresholds.items()))
+            md += (f"**Guard.** Only {self.guard.supported_types()} images are accepted (image-type threshold "
+                   f"{self.guard.type_threshold:.3f}: mean cosine to the {self.guard.k} nearest archive images). Matches "
+                   f"below their archive's similarity threshold are hidden ({sims}). Thresholds were calibrated on "
+                   f"held-out validation images (alpha = {self.guard.alpha}).\n\n")
+        md += (f"**Model.** Encoder {self.encoder.name} ({self.encoder.dim}-d, L2-normalized embeddings), FAISS "
+               f"{self.index.index_type} index, similarity = cosine. Research prototype: see README.md and DATA.md for "
+               "evaluation, data sources and licences.")
+        return md
 
 
 def _read_query(image, dicom_file) -> Image.Image | None:
@@ -199,7 +289,7 @@ def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, 
     """(summary markdown, cards html, gallery items, metadata table) for one query."""
     out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified)
     if out.status != "ok":
-        return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
+        return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)  # guard refusal or no match: no cards
     res = out.results
     images = [service.display_image(r) for _, r in res.iterrows()]
     dist = res["label"].value_counts()
@@ -213,38 +303,46 @@ def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, 
     return text, render_cards(res, images), gallery_items, tab
 
 
-def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | None = None,
+def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[str, str]] | None = None,
              default_datasets: list[str] | None = None) -> gr.Blocks:
+    """Header, then the working area: query (examples, image, search, filters) on the left, results on the right.
+    Secondary information sits in a closed 'About this archive' accordion; the disclaimer is a fixed footer."""
     default_datasets = [d for d in (default_datasets or []) if d in service.datasets]
     with gr.Blocks(title="SimiRad", analytics_enabled=False) as demo:
-        gr.Markdown("# SimiRad\n### Find similar past exams")
-        gr.Markdown(DISCLAIMER)
-        gr.Markdown(service.describe())
-        with gr.Row():
-            with gr.Column(scale=1, min_width=320):
-                image = gr.Image(type="pil", label="Query image (PNG/JPG)", height=300)
-                dicom = gr.File(label="...or a DICOM file (anonymized on read)", file_types=[".dcm", ".dicom"],
-                                type="filepath")
-                datasets = gr.Dropdown(service.source_choices(), value=default_datasets, multiselect=True,
-                                       label="Source / institution (optional, empty = all)")
-                labels = gr.Dropdown(service.finding_choices(default_datasets), value=[], multiselect=True,
-                                     label="Finding (optional, empty = all; results having any selected finding)")
-                k = gr.Slider(1, 20, value=default_k, step=1, label="Top-k")
-                diverse = gr.Checkbox(value=True, label="One result per patient (no follow-ups or near-duplicates "
-                                                        "of the same patient filling the list)")
-                btn = gr.Button("Find similar exams", variant="primary")
+        gr.HTML(f"<h1>SimiRad</h1><p>{escape(TAGLINE)}</p>", elem_id="sr-header")
+        with gr.Row(equal_height=False):
+            with gr.Column(scale=4, min_width=380):
+                image = gr.Image(type="pil", label="Query image (PNG or JPG)", height=300, render=False,
+                                 sources=["upload", "clipboard"])
                 if examples:
-                    gr.Examples(examples=[[p] for p in examples], inputs=[image],
-                                label="Example queries: held-out exams (not in the archive); the last one is a "
-                                      "dermoscopy photo, to show the guard refusing an unsupported image")
-            with gr.Column(scale=2):
-                summary = gr.Markdown()
+                    gr.Examples(examples=[[p] for p, _ in examples], inputs=[image], label="Example queries",
+                                example_labels=[lab for _, lab in examples], examples_per_page=12)
+                image.render()
+                with gr.Accordion("Use a DICOM file instead (anonymized on read)", open=False):
+                    dicom = gr.File(label="DICOM file", file_types=[".dcm", ".dicom"], type="filepath")
+                btn = gr.Button("Find similar exams", variant="primary", size="lg", elem_id="sr-search")
+                gr.Markdown("**Filters** (optional, empty = everything)")
+                with gr.Row(elem_id="sr-filters"):
+                    datasets = gr.Dropdown(service.source_choices(), value=default_datasets, multiselect=True,
+                                           label="Source / institution", min_width=150)
+                    labels = gr.Dropdown(service.finding_choices(default_datasets), value=[], multiselect=True,
+                                         label="Finding", min_width=130)
+                    k = gr.Number(value=default_k, minimum=1, maximum=20, step=1, precision=0, label="Top-k",
+                                  min_width=80)
+                diverse = gr.Checkbox(value=True, label="One result per patient (follow-ups and near-duplicates of a "
+                                                        "patient already shown are left out)")
+            with gr.Column(scale=6, min_width=480):
+                summary = gr.Markdown(f"<div class='sr-empty'>{EMPTY_STATE}</div>")
                 cards = gr.HTML()
-                with gr.Accordion("Image viewer (click an image to enlarge)", open=False):
+                with gr.Accordion("Image viewer (select an image to enlarge)", open=False):
                     gallery = gr.Gallery(columns=5, height=300, object_fit="contain", allow_preview=True,
                                          show_label=False)
                 with gr.Accordion("Metadata table", open=False):
                     table = gr.Dataframe(headers=TABLE_COLUMNS, interactive=False, wrap=True)
+        with gr.Accordion("About this archive", open=False):
+            gr.Markdown(service.describe())
+        gr.HTML(f"<footer>{DISCLAIMER.replace('**', '<strong>', 1).replace('**', '</strong>', 1)}</footer>",
+                elem_id="sr-footer")
 
         def on_datasets(ds):
             return gr.Dropdown(choices=service.finding_choices(ds), value=[])
@@ -253,6 +351,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
             query = _read_query(img, dcm)
             if query is None:
                 raise gr.Error("Upload a query image or a DICOM file first.")
+            topk = int(min(20, max(1, topk or 5)))
             return respond(service, query, topk, ds, None, lb, div)
 
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
@@ -260,15 +359,17 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[str] | 
     return demo
 
 
-def write_examples(cfg: Config, service: SimiRadService, per_dataset: int = 1) -> list[str]:
-    """Save a few held-out query images as PNG examples in the temp dir (not committed: dataset licences).
-    For archives with studies, all images of one held-out study are used (e.g. frontal + lateral)."""
+def write_examples(cfg: Config, service: SimiRadService) -> list[tuple[str, str]]:
+    """Held-out query images as labelled examples (PNG in the temp dir; never committed: dataset licences).
+    Sources listed in app.example_datasets only (no Montgomery/Shenzhen: NLM terms forbid redistribution, and
+    screenshots of the app get published). For archives with studies, all images of one held-out study are used
+    (e.g. frontal + lateral). The last example is a dermoscopy photo that the guard must refuse."""
     out_dir = Path(os.environ.get("TMP", cfg.root)) / "simirad_examples"
     out_dir.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(cfg.seed)
-    order = sorted(service.datasets, key=lambda d: (d not in (cfg["app"].get("default_datasets") or []), d))
-    paths = []
-    for name in order:
+    wanted = cfg["app"].get("example_datasets") or service.datasets
+    examples = []
+    for name in [d for d in wanted if d in service.datasets]:
         try:
             q = StoreDataset(cfg.path("store_dir"), name, "query")
         except FileNotFoundError:
@@ -276,23 +377,25 @@ def write_examples(cfg: Config, service: SimiRadService, per_dataset: int = 1) -
         if "study_id" in q.meta and (q.meta["study_id"].astype(str) != "").all():
             studies = q.meta["study_id"].unique()
             study = studies[rng.integers(len(studies))]
-            rows = list(np.flatnonzero((q.meta["study_id"] == study).to_numpy()))[:3]
+            rows = list(np.flatnonzero((q.meta["study_id"] == study).to_numpy()))[:2]
         else:
-            rows = [int(i) for i in rng.choice(len(q), size=min(per_dataset, len(q)), replace=False)]
+            rows = [int(rng.integers(len(q)))]
         for i in rows:
             p = out_dir / f"{name}_query_{int(i)}.png"
             if not p.exists():
                 src = _text(q.meta.iloc[int(i)], "image_path")
                 img = load_image_file(src)[0] if src and Path(src).exists() else Image.fromarray(q.get_array(int(i)))
                 img.save(p)
-            paths.append(str(p))
-    ood_img, ood_meta = store_paths(cfg.path("store_dir"), "ood_dermoscopy", "test")
+            view = _text(q.meta.iloc[int(i)], "view")
+            label = DATASET_NAMES.get(name, name) + (f" ({view})" if view not in ("", "unknown") else "")
+            examples.append((str(p), label))
+    ood_img, _ = store_paths(cfg.path("store_dir"), "ood_dermoscopy", "test")
     if service.guard is not None and ood_img.exists():  # demonstrates the "unsupported image type" answer
         p = out_dir / "unsupported_dermoscopy_example.png"
         if not p.exists():
             Image.fromarray(np.load(ood_img, mmap_mode="r")[0]).save(p)
-        paths.append(str(p))
-    return paths
+        examples.append((str(p), "unsupported image (guard demo)"))
+    return examples
 
 
 def load_service(cfg: Config, model: str | None = None, index_type: str | None = None,
@@ -330,7 +433,8 @@ def main(argv: list[str] | None = None) -> None:
     service = load_service(cfg, args.model, args.index_type, use_guard=not args.no_guard)
     demo = build_ui(service, cfg["app"]["top_k"], write_examples(cfg, service), cfg["app"].get("default_datasets"))
     demo.launch(server_name=cfg["app"]["server_name"], server_port=args.port or cfg["app"]["server_port"],
-                share=args.share)
+                share=args.share, css=CSS,
+                app_kwargs={"middleware": [Middleware(EnglishUI)]})
 
 
 if __name__ == "__main__":
