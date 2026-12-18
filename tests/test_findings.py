@@ -168,6 +168,19 @@ def test_app_matches_predicted_findings_and_says_so(tmp_path):
     assert "pas un diagnostic" in fr.summary and "0,91" in fr.summary
 
 
+def test_a_refused_image_gets_the_refusal_only(tmp_path, monkeypatch):
+    """The image-type check still runs with the option on, and a refused image gets no finding estimate."""
+    from simirad.guard import Outcome
+
+    app, service, images = _toy_service(tmp_path)
+    service.finding_model = FakePredictor(["effusion"])
+    service.guard = object()                                            # any guard: the check below refuses
+    monkeypatch.setattr(app, "type_refusal", lambda index, guard, q, lang: Outcome(
+        "unsupported", service.index.meta.iloc[0:0], 0.5, None, 0, "Unsupported image type."))
+    view = app.search_view(service, Image.fromarray(images[0]), 5, match_findings=True)
+    assert view.summary == "Unsupported image type." and view.results.empty
+
+
 def test_the_match_option_shows_only_with_a_classifier(tmp_path):
     app, service, _ = _toy_service(tmp_path)
     ui = app.build_ui(service)
@@ -197,3 +210,51 @@ def test_the_app_uses_a_saved_classifier_only_for_its_own_encoder(tmp_path):
     prob = service.finding_model.predict(service.encode_query(Image.fromarray(images[0])))[0]
     assert prob.shape == (K,) and np.all((prob > 0) & (prob < 1))
     assert service.finding_model.confident(prob) in ([], ["effusion"])
+
+
+def _synthetic_split(role: str, n: int, rng, dims: dict) -> Split:
+    """Exams of the five sources with findings their source labels, and embeddings that carry the findings."""
+    from simirad.findings import SOURCES
+
+    names = {f: f.title() for f in VOCAB}
+    names["no finding"] = "No Finding"
+    src = rng.choice(SOURCES, n, p=[0.35, 0.3, 0.25, 0.04, 0.06])
+    labels = []
+    for s in src:
+        own = sorted(SOURCE_FINDINGS[s] - {"no finding"})
+        n_f = min(len(own), 1 + int(rng.random() < 0.3))
+        labels.append(["no finding"] if rng.random() < 0.4 else list(rng.choice(own, n_f, replace=False)))
+    y = np.zeros((n, K), np.float32)
+    for i, fs in enumerate(labels):
+        y[i, [VOCAB.index(f) for f in fs]] = 1
+    emb = {}
+    for enc, d in dims.items():
+        proto = np.random.default_rng(d).normal(size=(K, d))
+        e = y @ proto + rng.normal(scale=1.5, size=(n, d))
+        emb[enc] = (e / np.linalg.norm(e, axis=1, keepdims=True)).astype(np.float32)
+    meta = pd.DataFrame({"item_id": [f"{role}{i}" for i in range(n)], "dataset": src,
+                         "label": ["|".join(names[f] for f in fs) for fs in labels], "mesh": "", "findings": "",
+                         "impression": "", "report": "", "view": "frontal",
+                         "finding_labels": [";".join(fs) for fs in labels]})
+    mask = source_mask(src)
+    return Split(role, emb, y * mask, mask, src, np.array([f"{s}:p{role}{i // 2}" for i, s in enumerate(src)]),
+                 np.arange(n), meta)
+
+
+def test_the_whole_evaluation_runs_and_reports(monkeypatch):
+    """run() end to end on synthetic splits: selection on validation, the test summary, the decision rule, the
+    tables by source and per finding, and the report (no real data, nothing saved)."""
+    import simirad.findings as fd
+    from simirad.config import load_config
+
+    rng = np.random.default_rng(0)
+    dims = {"biomedclip": 24, "raddino": 16}
+    splits = {r: _synthetic_split(r, n, rng, dims) for r, n in (("archive", 500), ("val", 220), ("query", 220))}
+    monkeypatch.setattr(fd, "load_role", lambda cfg, role, encoders, sources=fd.SOURCES: splits[role])
+    monkeypatch.setattr(fd, "save_heads", lambda *a, **k: None)
+    md, state = fd.run(load_config(), ["biomedclip", "raddino"], "cpu")
+    assert state["option"] in state["modes"] and "visual BiomedCLIP (app today)" in state["modes"]
+    assert "Decision rule" in md and ("default stays" in md or "default would change" in md)
+    assert "\u2020" in state["by_source"].to_string()                   # RAD-DINO's NIH cells are marked
+    assert "the app's option" in md and "Development note" in md
+    assert len(state["by_source"]) == len(state["modes"])

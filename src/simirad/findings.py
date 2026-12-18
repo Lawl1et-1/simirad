@@ -66,6 +66,7 @@ SOURCE_FINDINGS = {                       # the findings each source LABELS (pre
 K = len(VOCAB)
 TOPN = 10
 MAX_MATCH = 2                            # at most this many predicted findings are matched
+CLEAR_GAIN = 0.02                        # a default changes only if the test micro P@10 gain's 95% CI starts here
 MIN_CONFIDENT = 0.5                      # a confident finding is at least more likely than not (calibrated classifier)
 NO_FINDING = VOCAB.index("no finding")
 PRECISIONS = (0.6, 0.7, 0.8, 0.9)        # candidate validation precision targets for the confidence thresholds
@@ -478,21 +479,56 @@ def run(cfg: Config, encoders: list[str], device: str) -> tuple[str, dict]:
                          "difference vs app today [95% CI]": "" if name == base else fmt(d, dlo, dhi)})
     summary = pd.DataFrame(rows)
 
-    # per finding: app today vs the mode recommended on validation
+    # the decision rule, written down before the final run: a clear gain = the recommended mode's micro P@10
+    # difference vs the app has the lower end of its 95% interval at +0.02 or more
+    def micro(name: str, metric: str = "P") -> tuple[float, float, float]:
+        vals = np.concatenate([per[name][j][metric] for j in findings_eval])
+        bvals = np.concatenate([per[base][j][metric] for j in findings_eval])
+        groups = np.concatenate([te.patient[per[name][j]["idx"]] for j in findings_eval])
+        return cluster_bootstrap(vals, bvals, groups, seed=cfg.seed)
+
+    d, lo, hi = micro(recommended)
+    decision = {"mode": recommended, "diff": (d, lo, hi), "switch": bool(lo >= CLEAR_GAIN)}
+
+    # per finding: app today vs the mode recommended on validation, and vs the app's option ('match', BiomedCLIP)
     best = recommended
-    pf_rows = []
-    for j in findings_eval:
-        b, n = per[base][j], per[best][j]
-        g = te.patient[b["idx"]]
-        row = {"finding": VOCAB[j], "queries": len(b["idx"]), "patients": len(np.unique(g)),
-               "archive images with it": int(tr.y[:, j].sum())}
-        for metric, label in (("P", "P@10"), ("AP", "AP"), ("nDCG", "nDCG@10")):
-            row[f"{label} app"] = fmt(*ci(b[metric], g, cfg.seed), digits=2)
-            row[f"{label} new"] = fmt(*ci(n[metric], g, cfg.seed), digits=2)
-            d, dlo, dhi = cluster_bootstrap(n[metric], b[metric], g, seed=cfg.seed)
-            row[f"{label} diff"] = fmt(d, dlo, dhi, digits=2)
-        pf_rows.append(row)
-    per_finding = pd.DataFrame(pf_rows)
+    option = "match (biomedclip classifier)"
+
+    def per_finding_table(name: str) -> pd.DataFrame:
+        pf_rows = []
+        for j in findings_eval:
+            b, n = per[base][j], per[name][j]
+            g = te.patient[b["idx"]]
+            row = {"finding": VOCAB[j], "queries": len(b["idx"]), "patients": len(np.unique(g)),
+                   "archive images with it": int(tr.y[:, j].sum())}
+            for metric, label in (("P", "P@10"), ("AP", "AP"), ("nDCG", "nDCG@10")):
+                row[f"{label} app"] = fmt(*ci(b[metric], g, cfg.seed), digits=2)
+                row[f"{label} new"] = fmt(*ci(n[metric], g, cfg.seed), digits=2)
+                d, dlo, dhi = cluster_bootstrap(n[metric], b[metric], g, seed=cfg.seed)
+                row[f"{label} diff"] = fmt(d, dlo, dhi, digits=2)
+            pf_rows.append(row)
+        return pd.DataFrame(pf_rows)
+
+    per_finding = {name: per_finding_table(name) for name in dict.fromkeys([best, option]) if name in modes}
+
+    # by query source: micro P@10 (difference vs the app); RAD-DINO saw every NIH image in pretraining
+    src_groups = {"IU X-Ray": ["iu_xray"], "NIH ChestX-ray14": ["nih_cxr14"], "Kermany": ["kermany"],
+                  "TB sets": ["montgomery", "shenzhen"]}
+    src_rows = []
+    for name in modes:
+        row = {"mode": name}
+        for label, srcs in src_groups.items():
+            v = np.concatenate([per[name][j]["P"][np.isin(te.source[per[name][j]["idx"]], srcs)] for j in findings_eval])
+            b = np.concatenate([per[base][j]["P"][np.isin(te.source[per[base][j]["idx"]], srcs)] for j in findings_eval])
+            n_pairs = len(b)
+            key = f"{label} ({n_pairs} pairs)"
+            if not n_pairs:
+                row[key] = ""
+                continue
+            mark = " \u2020" if "raddino" in name and "nih_cxr14" in srcs else ""
+            row[key] = f"{v.mean():.3f}" + ("" if name == base else f" ({v.mean() - b.mean():+.3f})") + mark
+        src_rows.append(row)
+    by_source = pd.DataFrame(src_rows)
 
     # overall "shares a finding" relevance (the earlier benchmark's), whole archive
     ov_rows = []
@@ -543,7 +579,8 @@ def run(cfg: Config, encoders: list[str], device: str) -> tuple[str, dict]:
     per_auc = pd.DataFrame({enc: macro_auroc(probs[enc], te)[1] for enc in encoders}).round(3)
 
     state = {"tr": tr, "te": te, "modes": modes, "per": per, "best": best, "base": base, "sel": sel, "probs": probs,
-             "findings_eval": findings_eval, "params": params, "val": pd.DataFrame(val_rows)}
+             "findings_eval": findings_eval, "params": params, "val": pd.DataFrame(val_rows), "by_source": by_source,
+             "option": option, "val_score": val_score, "decision": decision}
     md = report(cfg, encoders, summary, per_finding, overall, cross, classif, per_auc, best, state, time.time() - t0)
     return md, state
 
@@ -624,6 +661,14 @@ def qualitative_examples(cfg: Config, state: dict, out_path: Path, n: int = 5, k
     return info
 
 
+def decision_text(dec: dict) -> str:
+    d, lo, hi = dec["diff"]
+    return (f"**Decision rule** (written down before the final run): the app's default changes only if the mode "
+            f"recommended on validation gains at least {CLEAR_GAIN} in micro P@10 on the test queries, at the lower end "
+            f"of its 95% interval, with the image-type check unchanged. {dec['mode']}: {d:+.3f} [{lo:+.3f}, {hi:+.3f}], "
+            + ("so the default would change.\n" if dec["switch"] else "so the default stays visual similarity.\n"))
+
+
 def report(cfg, encoders, summary, per_finding, overall, cross, classif, per_auc, best, state, seconds) -> str:
     te = state["te"]
     nih_note = ("RAD-DINO saw every NIH ChestX-ray14 image used here (archive, validation and test) during its "
@@ -634,15 +679,30 @@ def report(cfg, encoders, summary, per_finding, overall, cross, classif, per_auc
           "against the archive images of the sources that label it (a source that never labels a finding cannot "
           "count as a hit or a miss). Intervals: 95%, resampling whole patients. Run time "
           f"{seconds / 60:.0f} min.\n",
+          "Every mode ranks with the app's display options off (one image per patient, reports first). "
+          "'match' ranks exactly as the app's option 'Match the predicted findings' does.\n",
           "### Selection on validation\n", "Every weight and the recommended mode were chosen on the validation splits "
-          "(macro P@10 over findings with at least 3 validation queries), before the test queries were used. "
-          "Development note, for honesty: the blend and soft-match modes and the switch to an unweighted (calibrated) "
-          "classifier were added after an earlier version had been scored on the test queries (that version's soft "
-          "match rewarded exams with many labels: it raised the metric while returning exams without the query's "
-          "finding). The choice among the final modes uses validation only.\n",
+          "(macro P@10 over findings with at least 3 validation queries), before the final test run.\n",
+          "Development note, for honesty: earlier versions of this evaluation were scored on the test queries, and "
+          "four things changed after that. (1) The blend and soft-match modes were added. (2) The classifier became "
+          "unweighted, so that its probabilities are calibrated (an earlier soft match rewarded exams with many "
+          "labels: it raised the metric while returning exams without the query's finding). (3) 'match' now ranks "
+          "as the app does, with the keyword engine's evidence (labels, MeSH tags, report sentences) instead of the "
+          "dataset labels. (4) A finding counts as confident only at a probability of at least 0.5, and 'no finding' "
+          "is never matched together with a finding: on an example query in the app, a pneumonia probability of "
+          "0.15 had passed its threshold (a threshold set for the precision of a group of predictions). None of "
+          "these changes was chosen by its effect on a test number, and the choice among the final modes uses "
+          "validation only.\n",
           to_markdown(state["val"]),
           "\n### Summary on the test queries (findings with at least 5 test queries)\n", to_markdown(summary),
-          f"\n### Per finding: the app today vs the mode recommended on validation ({best})\n", to_markdown(per_finding),
+          "\n" + decision_text(state["decision"]),
+          "\n### By query source: micro P@10 over (query, finding) pairs (difference vs the app today)\n",
+          to_markdown(state["by_source"]),
+          "\n\u2020 RAD-DINO saw these images (archive, validation and test) in its self-supervised pretraining.\n",
+          *[f"\n### Per finding: the app today vs {name}"
+            f"{' (recommended on validation)' if name == best else ''}"
+            f"{' (the app' + chr(39) + 's option)' if name == state['option'] else ''}\n\n" + to_markdown(t)
+            for name, t in per_finding.items()],
           "\n### The earlier benchmark's relevance (a hit shares any finding with the query), whole archive\n",
           to_markdown(overall),
           "\n### Cross-institution (queries of one source, archive of another, findings both label)\n", to_markdown(cross),
@@ -653,13 +713,104 @@ def report(cfg, encoders, summary, per_finding, overall, cross, classif, per_auc
     return "\n".join(md)
 
 
+# ------------------------------------------------------------------------------------------------------- costs
+
+def _time(fn, n: int = 7, warm: int = 2) -> float:
+    for _ in range(warm):
+        fn()
+    ts = []
+    for _ in range(n):
+        t = time.perf_counter()
+        fn()
+        ts.append(time.perf_counter() - t)
+    return float(np.median(ts))
+
+
+def measure_costs(cfg: Config, encoders: list[str], workdir: Path) -> str:
+    """Per encoder: parameters, fp32 weight size, end-to-end time for one image (preprocessing included) on CPU and
+    GPU, and whether the image model exports to ONNX (opset 17) with the same output (ONNX Runtime, CPU). Also the
+    size of the finding classifier. Markdown."""
+    import onnxruntime as ort
+    from PIL import Image
+
+    from .data import load_image_file
+    from .embed import get_encoder
+
+    meta = pd.read_parquet(store_paths(cfg.path("store_dir"), "iu_xray", "query")[1])
+    img, _ = load_image_file(meta["image_path"].iloc[0])     # one public held-out image, as the app gets it
+    img = img.convert("RGB") if isinstance(img, Image.Image) else img
+    workdir.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for enc_name in encoders:
+        cpu = get_encoder(enc_name, cfg, device="cpu")
+        net = getattr(cpu, "visual", None) or getattr(cpu, "model", None) or cpu.net
+        n_params = sum(p.numel() for p in net.parameters())
+        x = torch.stack([cpu.preprocess(img)])
+        t_cpu = _time(lambda: cpu.encode([img]), n=5)
+        t_gpu = None
+        if torch.cuda.is_available():
+            gpu = get_encoder(enc_name, cfg, device="cuda")
+            t_gpu = _time(lambda: gpu.encode([img]), n=10)
+            del gpu
+            torch.cuda.empty_cache()
+
+        class Wrapped(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.net = net
+
+            def forward(self, pixels):
+                return cpu._forward(pixels)
+
+        path = workdir / f"{enc_name}.onnx"
+        onnx_note, t_ort, mb = "", None, None
+        try:
+            with torch.inference_mode():
+                ref = cpu._forward(x).float().numpy()
+            torch.onnx.export(Wrapped().eval(), (x,), str(path), opset_version=17, input_names=["pixels"],
+                              output_names=["features"], dynamic_axes={"pixels": {0: "batch"}, "features": {0: "batch"}},
+                              dynamo=False)
+            sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+            out = sess.run(None, {"pixels": x.numpy()})[0]
+            cos = float((out / np.linalg.norm(out)) @ (ref / np.linalg.norm(ref)).T)
+            t_ort = _time(lambda: sess.run(None, {"pixels": x.numpy()}), n=5)
+            mb = sum(f.stat().st_size for f in workdir.glob(f"{enc_name}.onnx*")) / 1e6
+            onnx_note = f"yes (cosine to PyTorch {cos:.6f})"
+        except Exception as e:  # noqa: BLE001 - reported, not hidden
+            onnx_note = f"no: {type(e).__name__}: {str(e).splitlines()[0][:120]}"
+        head_path = cfg.root / "data" / "models" / "findings" / f"{enc_name}_classifier.pt"
+        head_params = sum(v.numel() for k, v in torch.load(head_path, map_location="cpu")["state"].items()
+                          if k not in ("mean", "std")) if head_path.exists() else None
+        rows.append({"encoder": enc_name, "input": f"{x.shape[-1]} px", "embedding": cpu.dim,
+                     "parameters": f"{n_params / 1e6:.1f} M", "fp32 weights": f"{n_params * 4 / 1e6:.0f} MB",
+                     "CPU, 1 image": f"{t_cpu * 1000:.0f} ms", "GPU, 1 image": f"{t_gpu * 1000:.0f} ms" if t_gpu else "",
+                     "ONNX export": onnx_note, "ONNX file": f"{mb:.0f} MB" if mb else "",
+                     "ONNX Runtime CPU": f"{t_ort * 1000:.0f} ms" if t_ort else "",
+                     "classifier head": f"{head_params:,} parameters" if head_params else ""})
+        del cpu, net
+    dev = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none"
+    import platform
+    return ("## Cost of each encoder\n\n"
+            f"One image, preprocessing included, median of 5-10 runs after 2 warm-up runs. CPU: {platform.processor() or 'x86-64'}"
+            f" ({torch.get_num_threads()} threads); GPU: {dev}. The ONNX files were written to a scratch folder and "
+            "checked with ONNX Runtime on CPU; nothing was ported to the browser demo.\n\n"
+            + to_markdown(pd.DataFrame(rows)) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None)
     ap.add_argument("--encoders", nargs="+", default=["biomedclip", "raddino", "xrv_chex"])
+    ap.add_argument("--costs", action="store_true",
+                    help="only measure each encoder's size, speed and ONNX export -> results/findings_costs.md")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     set_seed(cfg.seed)
+    if args.costs:
+        md = measure_costs(cfg, args.encoders, Path(cfg["cache"].get("tmp", "D:/cache/tmp")) / "onnx_check")
+        (cfg.path("results_dir") / "findings_costs.md").write_text(md, encoding="utf-8")
+        print(md)
+        return
     encoders = [e for e in args.encoders if all(embedding_path(cfg, e, s, r).exists()
                                                  for s in SOURCES for r in ("archive", "val", "query"))]
     if "biomedclip" not in encoders:

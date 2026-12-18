@@ -732,9 +732,10 @@ def keyword_view(service: SimiRadService, out: Outcome, kres: KeywordResult, que
         if service.text_encoder is not None and not q.exclude:
             msg += " " + tr("kw_try_model", lang, label=tr("kw_model_label", lang))
         return ResultView(msg, pd.DataFrame(columns=TABLE_COLUMNS), [], query, mode=mode, lang=lang)
+    if out.status == "unsupported":      # the image-type check refused the image: nothing else applies to it
+        return ResultView(out.message, pd.DataFrame(columns=TABLE_COLUMNS), [], query, mode=mode, lang=lang)
     if out.status != "ok":
-        msg = out.message if out.status == "unsupported" else \
-            tr("kw_no_match_filters" if filtered else "kw_no_match", lang, what=keyword_what(kres, lang))
+        msg = tr("kw_no_match_filters" if filtered else "kw_no_match", lang, what=keyword_what(kres, lang))
         if notes:
             msg += "  \n_" + " ".join(notes) + "_"
         return ResultView(msg, pd.DataFrame(columns=TABLE_COLUMNS), [], query, mode=mode, lang=lang)
