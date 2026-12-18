@@ -87,6 +87,9 @@
       held-out validation images.</li>
     <li>Filters by source and by finding, and shows at most one image per patient so follow-ups of one person do not
       fill the list.</li>
+    <li>Explains each match with similarity heatmaps on the query and the result, and can search one region of the
+      query or a short text description. These tools are exploratory; the next section shows how far each can be
+      trusted.</li>
   </ul>
 
   <figure>
@@ -94,6 +97,34 @@
          alt="SimiRad's start screen at a laptop width: title and tagline, a strip of five labelled example queries including an unsupported dermoscopy photo for the guard demo, the query upload area, and a short explanation of what will appear on the right.">
     <figcaption>The start screen at a laptop width. The last example is a dermoscopy photo: the guard refuses it as an
       unsupported image type.</figcaption>
+  </figure>
+
+  <h2>Exploring a match</h2>
+  <p><strong>Similarity heatmaps</strong> show, for each pair, where hiding part of an image lowers the model's
+    similarity most (occlusion). They explain the model's score, not the patient: a highlighted region is not a
+    finding. Hiding a heatmap's hottest regions lowers the similarity more than hiding random regions in 96% of 160
+    held-out validation pairs; Grad-CAM failed the same test and is not used.</p>
+  <figure>
+    <img src="assets/heatmaps.jpg" width="1400" height="900" loading="lazy"
+         alt="Result cards with heatmaps: for each match, the archived exam and the query side by side, with warm colours over the lung fields that drove the similarity, and a note that this explains the model, not a finding.">
+    <figcaption>Heatmaps for an IU X-Ray query: each card pairs the archived exam with the query.</figcaption>
+  </figure>
+  <p><strong>Region search</strong> compares only a boxed region of the query with the same region of every archive
+    image (shifted by up to one cell, on a 7 x 7 grid of BiomedCLIP patch features). Its scores are not calibrated
+    and it has no quantitative evaluation: none of the sources has region-level labels.</p>
+  <figure>
+    <img src="assets/region.jpg" width="1400" height="900" loading="lazy"
+         alt="Region search: the right upper lung of the query is outlined in a picker on the left; on the right, archived exams with the matched region outlined in orange.">
+    <figcaption>A region of the right lung, and the archived exams whose same region is most similar.</figcaption>
+  </figure>
+  <p><strong>Text search</strong> uses BiomedCLIP's text encoder, alone or combined with the image. It is weak, and
+    the app says so: within one source it ranks images with the named finding above chance for 16 of 17 findings,
+    with a mean AP of 0.23 vs 0.15 by chance. Added to an image query, the finding's name raises the share of the top
+    10 with that finding from 0.16 to 0.23 on average.</p>
+  <figure>
+    <img src="assets/text.jpg" width="1100" height="760" loading="lazy"
+         alt="Text search for pleural effusion: the results panel lists archived exams, the first with a report describing a right-sided pleural effusion, under notes that text scores are not calibrated and that text search is weak.">
+    <figcaption>A text-only search at a laptop width, with the app's own caveats above the results.</figcaption>
   </figure>
 
   <h2>Key results</h2>
@@ -114,6 +145,12 @@
             hospitals.</td></tr>
       <tr><td>MedMNIST benchmark (ChestMNIST, PneumoniaMNIST)</td>
           <td>Macro P@10 0.623 and mAP 0.548 for BiomedCLIP, vs 0.594 and 0.513 for ResNet50 (chance 0.432).</td></tr>
+      <tr><td>Do the heatmaps explain the score?</td>
+          <td>Hiding the hottest regions lowers similarity more than hiding random ones in 96% of 160 held-out
+            validation pairs (mean drop 0.172 vs 0.080).</td></tr>
+      <tr><td>Does text search work?</td>
+          <td>Weakly: mean AP 0.23 vs 0.15 by chance within one source; best for effusion and tuberculosis, at chance
+            for atelectasis, emphysema and nodules.</td></tr>
       <tr><td>Does fine-tuning on one hospital help?</td>
           <td>A little for adults (+0.008 to +0.009 mAP), not for children (-0.016), so the app keeps the zero-shot
             model.</td></tr>
@@ -138,6 +175,7 @@ simirad-prepare     # download + verify every source, convert to one schema
 simirad-embed       # BiomedCLIP (and ResNet50 baseline) embeddings
 simirad-index       # one FAISS index over all sources
 simirad-calibrate   # guard thresholds from the validation splits
+simirad-region-index   # optional: patch features for region search
 simirad-app         # http://127.0.0.1:7860</code></pre>
   <p>Edit the <code>cache:</code> paths in <code>config.yaml</code> first: downloads, model weights and temporary
     files all go there. A GPU helps for embedding; searching is fast on a CPU.</p>

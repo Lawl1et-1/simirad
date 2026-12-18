@@ -14,13 +14,13 @@ Project page: **https://lawl1et-1.github.io/simirad/**
 > not be used for diagnosis, treatment or triage. Retrieved reports and labels describe other patients. Indexing a
 > real hospital archive requires **ethics / IRB approval**, a data-protection basis (e.g. GDPR) and **anonymization**.
 
-![SimiRad result cards: chest X-rays from two institutions next to their report / labels](results/app_screenshot.jpg)
+![SimiRad: a chest X-ray query on the left; on the right, the most similar archived exams, each with its report, institution, view and findings](docs/assets/results.jpg)
 
-<sub>Top-4 results for a held-out IU X-Ray query (sources: IU X-Ray, NIH ChestX-ray14, Kermany; one result per
-patient), rendered with the app's own search and card code. IU X-Ray: Indiana University Chest X-ray Collection,
-Open-i / U.S. National Library of Medicine, [CC BY-NC-ND 4.0](http://creativecommons.org/licenses/by-nc-nd/4.0/).
-NIH ChestX-ray14: NIH Clinical Center, https://nihcc.app.box.com/v/ChestXray-NIHCC (Wang et al., CVPR 2017).
-Shown downscaled.</sub>
+<sub>The app at a desktop width: a held-out IU X-Ray query and its most similar archived exams; exams with a report
+are listed first and keep their similarity rank. IU X-Ray: Indiana University Chest X-ray Collection, Open-i /
+U.S. National Library of Medicine, [CC BY-NC-ND 4.0](http://creativecommons.org/licenses/by-nc-nd/4.0/). NIH
+ChestX-ray14: NIH Clinical Center, https://nihcc.app.box.com/v/ChestXray-NIHCC (Wang et al., CVPR 2017). Kermany et
+al. (CC BY 4.0) and DermaMNIST (MedMNIST, CC BY 4.0) in the example strip. Shown downscaled.</sub>
 
 ## The archive: five chest X-ray sources, five institutions
 
@@ -50,6 +50,8 @@ archive. Sizes, licences, citations, verification, splits and known biases are i
 ```
 image -> [guard: is it a chest X-ray?] -> BiomedCLIP image encoder (512-d, L2-normalized) -> FAISS cosine search
       -> [per-archive similarity threshold] -> [one result per patient] -> cards: image + report + metadata
+optional: text query (BiomedCLIP text tower, alone or with the image) | region of the query (patch features)
+          | similarity heatmaps on the query and each result (occlusion)
 ```
 
 | Part | Choice |
@@ -59,7 +61,10 @@ image -> [guard: is it a chest X-ray?] -> BiomedCLIP image encoder (512-d, L2-no
 | Index | FAISS `IndexFlatIP` (exact) or `IndexHNSWFlat`; parquet metadata (institution, view, patient, findings, report) |
 | Guard | "Unsupported image type" (k-NN out-of-distribution check) and "No similar exam found" (per-archive similarity threshold), calibrated on validation splits |
 | Diversification | at most one image per patient (or study) and no near-duplicates in the top-k |
-| UI | Gradio: PNG/JPG/DICOM upload; filters by source and by finding (optional, empty by default); result cards |
+| Explanations | occlusion heatmaps on the query and each result, checked with a deletion test on validation images |
+| Region search | 7 x 7 grid of projected patch features per archive image (`simirad-region-index`), aligned comparison with a one-cell shift |
+| Text search | BiomedCLIP text tower; text alone or z-scored sum with the image; evaluated on validation (`simirad-text-eval`) |
+| UI | Gradio, English only: examples strip, PNG/JPG/DICOM upload, filters by source and by finding (optional, empty by default), result cards with the report first |
 
 ## Key results
 
@@ -93,6 +98,11 @@ image -> [guard: is it a chest X-ray?] -> BiomedCLIP image encoder (512-d, L2-no
     exclude 0).
   - Over all 23 query/archive pairs, 14 improve and 4 get worse.
   - The gains are small and not universal, so the app keeps the zero-shot model.
+* **The heatmaps track the score; text search is weak.**
+  - Hiding a heatmap's hottest regions lowers the similarity more than hiding random regions in 96% of 160
+    held-out validation pairs (occlusion; Grad-CAM failed the same test).
+  - Text search ranks the named finding above chance within one source for 16 of 17 findings, but
+    only modestly (mean AP 0.23 vs 0.15).
 * **BiomedCLIP degrades less across hospitals than ResNet50.** Its drop is smaller for Shenzhen -> Montgomery
   (0.037 vs 0.056),
   IU -> NIH (0.007 vs 0.027)
@@ -289,6 +299,107 @@ already shown result).
 (cosine >= 0.995): 48 of the same patient, 0 of different patients, 0 across sources.
 See [`results/robustness.md`](results/robustness.md).
 
+## Explanations, region search and text search
+
+These three tools help a reader explore the archive. None of them changes the image search above or its numbers.
+
+| Similarity heatmaps | Region search | Text search |
+|---|---|---|
+| ![Result cards pairing each archived exam with the query, both with heatmaps](docs/assets/heatmaps.jpg) | ![Region of the right lung outlined on the query and on each result](docs/assets/region.jpg) | ![Text search for pleural effusion with the app's caveats](docs/assets/text.jpg) |
+
+### Similarity heatmaps
+
+"Show similarity heatmaps" puts the archived exam and the query side by side, each with a heatmap for that pair.
+Each cell of a 7 x 7 grid is hidden in turn (replaced by the image's mean colour), and its heat is how much the
+similarity to the other image drops (occlusion). **The maps explain the model's similarity score, not the patient:
+a highlighted region is not a finding**, and the app says so next to the toggle and on every card.
+
+The method was chosen with a deletion test on validation images: hiding the 10% hottest patches should lower the
+similarity more than hiding as many random patches. On a selection sample of 96 pairs, Grad-CAM on the last ViT
+block failed (the heatmap's drop was larger in only 46% of pairs, and smaller than random on average), gradient x
+activation passed weakly (78%) and occlusion passed (94%). The check on other validation images
+(`simirad-explain-check`, [results/explain_check.md](results/explain_check.md)):
+
+| source | pairs | similarity drop, heatmap cells | similarity drop, random cells | heatmap drop larger |
+|---|---|---|---|---|
+| iu_xray | 40 | 0.136 | 0.061 | 98% |
+| kermany | 40 | 0.171 | 0.043 | 98% |
+| nih_cxr14 | 40 | 0.220 | 0.116 | 100% |
+| shenzhen | 40 | 0.159 | 0.077 | 88% |
+| ALL | 160 | 0.172 | 0.080 | 96% |
+
+Montgomery is not in this table: all 16 of its validation images were in the selection sample.
+
+### Region search
+
+"Search a region only": click two opposite corners on a copy of the query. The box snaps to a 7 x 7 grid and only
+that region is compared with the same region of every archive image, shifted by up to one cell (patients are not
+positioned identically). Region features are BiomedCLIP's final patch tokens, projected like the global embedding
+and averaged into 32-px cells; `simirad-region-index` computes them once (15,121 x 49 x 512, float16, 760 MB under
+`indexes/`). The matched region is outlined on each result.
+
+Region scores are **not calibrated**, so no similarity threshold applies (the image-type check still runs on the
+whole query), and region search has **no quantitative evaluation**: none of the sources has region-level labels.
+Treat it as an exploratory tool.
+
+### Text search
+
+A short description ("pleural effusion") ranks archive images by BiomedCLIP's image-text similarity. A bare
+finding is wrapped in the fixed prompt "a chest X-ray showing ..." (chosen beforehand, not tuned). With an image,
+the two similarities are z-scored over the candidates and added ("Text weight", 0.5 by default). Text and
+combined scores are not calibrated: no similarity threshold applies to them.
+
+**It is weak, and the app says so.** On the validation splits (649 is the largest finding
+count; [results/text_search.md](results/text_search.md)), the text ranks images with the named finding above
+chance within one source for 16 of 17 findings, with a mean AP of 0.23 vs
+0.15 by chance. Within-source numbers cannot be inflated by recognising a
+hospital (tuberculosis only occurs in the two TB sets, pediatric pneumonia only in Kermany).
+
+| finding | validation images with it | AP within source | chance | AP pooled | chance |
+|---|---|---|---|---|---|
+| no finding | 649 | 0.751 | 0.499 | 0.704 | 0.472 |
+| atelectasis | 72 | 0.095 | 0.097 | 0.050 | 0.052 |
+| cardiomegaly | 42 | 0.151 | 0.053 | 0.028 | 0.031 |
+| consolidation | 14 | 0.055 | 0.029 | 0.015 | 0.010 |
+| effusion | 42 | 0.236 | 0.054 | 0.107 | 0.031 |
+| emphysema | 13 | 0.024 | 0.017 | 0.012 | 0.009 |
+| fibrosis | 13 | 0.030 | 0.018 | 0.017 | 0.009 |
+| hernia | 9 | 0.091 | 0.022 | 0.023 | 0.007 |
+| infiltration | 73 | 0.120 | 0.099 | 0.082 | 0.053 |
+| mass | 18 | 0.139 | 0.025 | 0.146 | 0.013 |
+| nodule | 23 | 0.038 | 0.029 | 0.027 | 0.017 |
+| pleural thickening | 17 | 0.077 | 0.022 | 0.048 | 0.012 |
+| pneumonia | 380 | 0.826 | 0.709 | 0.428 | 0.277 |
+| pneumothorax | 11 | 0.056 | 0.026 | 0.029 | 0.008 |
+| tuberculosis | 48 | 0.793 | 0.494 | 0.383 | 0.035 |
+| opacity | 61 | 0.163 | 0.149 | 0.069 | 0.044 |
+| granuloma | 57 | 0.189 | 0.134 | 0.044 | 0.041 |
+
+Added to an image query, the finding's text raises the share of the top 10 that has the finding from
+0.16 to 0.22 on average (validation images with the
+finding as queries, against the archive). It helps most for effusion, tuberculosis, infiltration and fibrosis, and
+lowers precision a little for atelectasis, emphysema, nodule, granuloma and hernia.
+
+| finding | queries | P@10, image | P@10, image + text |
+|---|---|---|---|
+| atelectasis | 72 | 0.11 | 0.10 |
+| cardiomegaly | 42 | 0.19 | 0.29 |
+| consolidation | 14 | 0.09 | 0.17 |
+| edema | 6 | 0.03 | 0.07 |
+| effusion | 42 | 0.16 | 0.50 |
+| emphysema | 13 | 0.06 | 0.05 |
+| fibrosis | 13 | 0.05 | 0.19 |
+| hernia | 9 | 0.03 | 0.00 |
+| infiltration | 73 | 0.12 | 0.23 |
+| mass | 18 | 0.04 | 0.06 |
+| nodule | 23 | 0.05 | 0.03 |
+| pleural thickening | 17 | 0.05 | 0.11 |
+| pneumonia | 380 | 0.91 | 0.93 |
+| pneumothorax | 11 | 0.02 | 0.03 |
+| tuberculosis | 48 | 0.49 | 0.83 |
+| opacity | 61 | 0.13 | 0.15 |
+| granuloma | 57 | 0.10 | 0.08 |
+
 ## Quantitative benchmark: MedMNIST
 
 ![MedMNIST: one random held-out query per dataset vs its top-5](results/qualitative.png)
@@ -393,6 +504,9 @@ simirad-calibrate                # guard thresholds from the validation splits -
 simirad-eval                     # MedMNIST benchmark (simirad-eval --extra: optional non-radiology DermaMNIST)
 simirad-crosseval                # cross-institution + per-finding evaluation, fine-tuned vs zero-shot
 simirad-robustness               # augmented queries, same-patient flooding, near-duplicates
+simirad-region-index             # optional: patch features for region search (~760 MB under indexes/)
+simirad-text-eval                # optional: text-search quality on validation -> results/text_search.md
+simirad-explain-check            # optional: heatmap deletion test on validation -> results/explain_check.md
 simirad-app                      # http://127.0.0.1:7860
 ```
 
@@ -469,7 +583,11 @@ What the tests cover:
 - **Views:** clustering, robust to outliers.
 - **Guard:** conformal maths and coverage, unsupported and no-match answers, diversification, stale calibration.
 - **Evaluation and robustness:** helpers.
-- **App:** answers and HTML escaping.
+- **Explanations:** letterbox geometry, occlusion maps that point at what two images share, the deletion check.
+- **Region search:** box-to-grid mapping (also for non-square images), shifted matches, stale feature files.
+- **Text search:** prompts, score fusion, AP / P@10, the quality note.
+- **App:** answers, HTML escaping, report-first ordering, the English-only page, region / text / combined modes,
+  heatmap cards, and the event wiring (examples load the query; the region picker takes the clicks).
 
 ## Project layout
 
@@ -490,7 +608,12 @@ src/simirad/
   evaluate.py            MedMNIST benchmark (P@k, mAP, CIs)
   crosseval.py           cross-institution + per-finding evaluation
   robustness.py          augmented queries, same-patient flooding, near-duplicates
-  app.py                 Gradio UI (result cards, filters)
+  explain.py             occlusion similarity heatmaps + deletion check
+  region.py              region features, box-to-grid mapping, region search
+  textsearch.py          text tower, image + text fusion, validation evaluation
+  app.py                 Gradio UI (examples, result cards, filters, heatmaps, region and text search)
+scripts/screenshots.py   reproducible screenshots of the app (Playwright, starts the app itself)
+docs/                    GitHub Pages project page
 tests/                   pytest suite
 results/                 all reported tables and figures
 ```
@@ -510,6 +633,9 @@ results/                 all reported tables and figures
   archive file).
 * **Licences.** IU X-Ray (CC BY-NC-ND) and DermaMNIST (CC BY-NC) are non-commercial. The NLM TB sets must not be
   shared outside your research group or organization.
+* **Heatmaps, regions and text are exploratory.** Heatmaps explain the model's score, not the anatomy or a finding.
+  Region and text scores are not calibrated, region search has no quantitative evaluation, and text search is weak
+  for most findings.
 * **Anchoring risk.** Showing other patients' reports next to similar images can anchor a reader: visual similarity is
   not diagnostic similarity.
 
@@ -527,4 +653,5 @@ Data: Indiana University / NLM Open-i (IU X-Ray), NIH Clinical Center (ChestX-ra
 Children's Medical Center / UCSD (Kermany et al.), NLM with Montgomery County DHHS and Shenzhen No.3 People's
 Hospital (TB sets), MedMNIST v2. Full citations are in [DATA.md](DATA.md). Methods: BiomedCLIP (Zhang et al.,
 2023), FAISS (Douze et al., 2024), k-NN out-of-distribution detection (Sun et al., ICML 2022), NegEx (Chapman et
-al., 2001), supervised contrastive learning (Khosla et al., 2020).
+al., 2001), supervised contrastive learning (Khosla et al., 2020), occlusion sensitivity (Zeiler and Fergus, 2014), Grad-CAM
+(Selvaraju et al., 2017; tested and not used).
