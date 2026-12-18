@@ -1053,7 +1053,7 @@ group. Full citations, checksums and known biases: [DATA.md](https://github.com/
 
 `manifest.json` (sizes, hashes, thresholds), `models/` (ONNX image and text towers, vocabulary), `embeddings.f32.bin`
 (archive embeddings, float32), `meta.json`, `reports/`, `thumbs/`, `squares/`, `regions*.bin`, `prompts.json`,
-`examples/`.
+`keywords.json` (the keyword search's evidence: labels, MeSH tags and report sentences per finding), `examples/`.
 
 {guard_md}
 """
