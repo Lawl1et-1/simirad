@@ -43,6 +43,7 @@ simirad-finetune = "simirad.finetune:main"
 simirad-robustness = "simirad.robustness:main"
 simirad-explain-check = "simirad.explain:main"
 simirad-region-index = "simirad.region:main"
+simirad-text-eval = "simirad.textsearch:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
