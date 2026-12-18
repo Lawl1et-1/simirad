@@ -54,6 +54,7 @@ image -> [guard: is it a chest X-ray?] -> BiomedCLIP image encoder (512-d, L2-no
 optional: finding keywords (labels, MeSH tags and report sentences, negation-aware; alone or with the image)
           | region of the query (patch features)
           | similarity heatmaps on the query and each result (occlusion)
+          | the model's estimate of the query's findings; "match the predicted findings" (keyword search)
 ```
 
 | Part | Choice |
@@ -66,6 +67,7 @@ optional: finding keywords (labels, MeSH tags and report sentences, negation-awa
 | Explanations | occlusion heatmaps on the query and each result, checked with a deletion test on validation images |
 | Region search | 7 x 7 grid of projected patch features per archive image (`simirad-region-index`), aligned comparison with a one-cell shift |
 | Keyword search | the archive's own labels, MeSH tags and report sentences: negation and uncertainty handled, synonyms in English and French, several findings (all / any), the matching label or sentence shown on each card; with an image, matching exams ranked by similarity. The BiomedCLIP text tower stays as an opt-in fallback (weak) |
+| Finding estimate | a small classifier on the BiomedCLIP embedding (18 findings), trained on the archive splits, thresholds on validation: shown as a model estimate, not a diagnosis; "Match the predicted findings" (opt-in) passes its confident findings to keyword search ([Same finding as my X-ray](#same-finding-as-my-x-ray-finding-based-retrieval)) |
 | UI | Gradio in English or French (`?lang=fr`), light or dark (`?__theme=dark`): examples strip, PNG/JPG/DICOM upload, filters by source and by finding (optional, empty by default), result cards with the report first |
 | Browser demo | the same app in plain HTML/JavaScript on GitHub Pages: ONNX models run by onnxruntime-web (WebGPU or WebAssembly), public archive from a Hugging Face dataset repo ([Online demo](#online-demo-runs-in-your-browser)) |
 
@@ -109,6 +111,11 @@ optional: finding keywords (labels, MeSH tags and report sentences, negation-awa
     or uncertain ([results/keyword_search.md](results/keyword_search.md)).
   - The model-based text search ranks the named finding above chance within one source for 16 of 17 findings, but
     only modestly (mean AP 0.23 vs 0.15), so it is now an opt-in fallback.
+* **A chest X-ray encoder with a trained projection finds the same finding more often.** Projected RAD-DINO raises
+  P@10 for the query's findings from 0.440 to 0.502 (+0.063 [+0.050, +0.076]), also on sources it never saw in
+  pretraining; tuberculosis gains the most, and seven findings do not clearly improve. The app's opt-in "match the
+  predicted findings" gains +0.010 (mostly tuberculosis and pneumonia). The default is unchanged for now
+  ([details](#same-finding-as-my-x-ray-finding-based-retrieval)).
 * **BiomedCLIP degrades less across hospitals than ResNet50.** Its drop is smaller for Shenzhen -> Montgomery
   (0.037 vs 0.056),
   IU -> NIH (0.007 vs 0.027)
@@ -435,6 +442,63 @@ lowers precision a little for atelectasis, emphysema, nodule, granuloma and hern
 | opacity | 61 | 0.13 | 0.15 |
 | granuloma | 57 | 0.10 | 0.08 |
 
+## Same finding as my X-ray (finding-based retrieval)
+
+Visual similarity finds X-rays that *look* alike, which is not the same as X-rays that show the *same finding*. This
+part asks whether models trained for findings retrieve better, and what the app can honestly show.
+
+**In the app.** With a classifier trained for the app's encoder (`simirad-findings`), an image search also shows the
+model's estimate of the query's findings, the three most probable with their probabilities (for example
+"**pneumonia** > 0.99 · opacity 0.16"), labelled *model estimate, not a diagnosis*. The confident ones are in bold.
+The option **Match the predicted findings** (off by default) feeds the confident findings to keyword search with the
+query image: archived exams with those findings, ranked by similarity to it, with "why it matched" on each card. When
+the model is confident about nothing, the app says so and ranks by visual similarity alone. A finding counts as
+confident at a probability of at least 0.5 and above a per-finding threshold set on validation for 90% precision;
+"no finding" is never matched together with a finding. The image-type check runs first, and a refused image gets no
+estimate.
+
+**How it was evaluated** ([results/findings.md](results/findings.md)). Three frozen encoders: BiomedCLIP (the app's),
+[RAD-DINO](https://huggingface.co/microsoft/rad-dino) (MIT, self-supervised on 883k chest X-rays) and
+torchxrayvision's CheXpert DenseNet121 (Apache-2.0). For each one, a multi-label classifier (18 findings) and a
+projection head were trained on the archive splits, with a loss that lets each source teach only the findings it
+labels. Weights and thresholds were selected on the validation splits; the 2,079 held-out test queries were scored
+once at the end. Per finding, P@10, AP and nDCG@10 count a hit only among archive images from sources that label that
+finding, with 95% intervals that resample whole patients.
+
+| Mode (test queries, micro over 2,558 query-finding pairs) | P@10 | vs the app today | AP | vs the app today |
+|---|---|---|---|---|
+| Visual BiomedCLIP (the app today) | 0.440 | | 0.350 | |
+| Match the predicted findings (BiomedCLIP classifier, the app's option) | 0.450 | +0.010 [+0.005, +0.016] | 0.423 | +0.073 [+0.059, +0.091] |
+| Visual RAD-DINO | 0.472 | +0.033 [+0.021, +0.046] | 0.357 | +0.006 [+0.001, +0.013] |
+| **Projected RAD-DINO** (recommended on validation) | **0.502** | **+0.063 [+0.050, +0.076]** | **0.449** | **+0.099 [+0.087, +0.114]** |
+| Visual CheXpert DenseNet121 | 0.410 | -0.030 [-0.041, -0.020] | 0.341 | -0.010 [-0.014, -0.006] |
+
+* **RAD-DINO's projection is clearly better, and not only where it may have an unfair advantage.** RAD-DINO saw
+  every NIH image used here during its self-supervised pretraining. By query source, its gain in P@10 is +0.039 on
+  NIH but +0.061 on IU X-Ray, +0.080 on Kermany and +0.199 on the TB sets, none of which it saw. Across hospitals it
+  helps as well: NIH queries in the IU archive 0.13 -> 0.19, IU queries in the NIH archive 0.06 -> 0.16.
+* **Per finding it helps most for tuberculosis (P@10 0.59 -> 0.90), then pneumothorax, fibrosis, consolidation,
+  effusion and infiltration (+0.08 to +0.09).** Edema (+0.09) is borderline (its interval starts at 0.00). It does
+  **not** clearly help emphysema, hernia, mass, nodule, pleural thickening, opacity or granuloma (intervals include 0), and rare findings stay poor in absolute terms (P@10 0.05 to
+  0.16): most of the ten results still lack them.
+* **The app's option helps where its classifier is reliable, and barely elsewhere.** Tuberculosis +0.14 P@10,
+  pneumonia +0.04, effusion +0.01; for the other findings the BiomedCLIP classifier (test macro AUROC 0.75) is rarely
+  confident, so the ranking is unchanged. It is confident on 727 of the 2,079 test queries, and on 562 of those every
+  confident finding is right. The CheXpert DenseNet121's visual similarity is worse than BiomedCLIP's (-0.030 P@10).
+* **The default has not changed yet.** The rule for changing it was written down before the final run: the
+  recommended mode must gain at least 0.02 micro P@10 at the lower end of its 95% interval, with the image-type check
+  unchanged. Projected RAD-DINO passes. Switching means running RAD-DINO (a second, larger model) for every query,
+  with the BiomedCLIP guard kept in front of it, and it would make the browser demo differ from the Python app until
+  it is ported. That is left as a decision. RAD-DINO has as many parameters as BiomedCLIP's image encoder (86.6 M) but reads 518 px images: about 1.9 s per image on a 4-thread CPU and 159 ms on a GTX 1660 Ti, against 234 ms and 27 ms for BiomedCLIP. It exports to ONNX (347 MB in fp32, same embeddings: cosine 1.000000), so a browser port is possible but slow on WebAssembly (full table: [results/findings_costs.md](results/findings_costs.md)).
+
+Honesty notes: earlier versions of this evaluation were scored on the test queries before four changes (the blend
+and soft-match modes; a calibrated, unweighted classifier; "match" ranked exactly as the app does; the 0.5 confidence
+floor). They are listed in the report, and none was chosen by its effect on a test number. Soft match with the
+BiomedCLIP classifier scores higher on the test queries (+0.052 P@10) than the mode validation chose for BiomedCLIP,
+but it was not chosen on validation, so it is not recommended. Five random held-out queries with both rankings are in
+[results/findings_examples.png](results/findings_examples.png); they are mixed (one atelectasis query gets 3 of 5
+right today and 1 of 5 with projected RAD-DINO).
+
 ## Quantitative benchmark: MedMNIST
 
 ![MedMNIST: one random held-out query per dataset vs its top-5](results/qualitative.png)
@@ -661,6 +725,9 @@ What the tests cover:
 - **Search:** correctness on a toy set.
 - **Metrics:** checked by hand, plus the patient-level bootstrap.
 - **Data:** DICOM anonymization; IU X-Ray parsing, checksums, safe extraction and the chunked downloader.
+- **Finding-based retrieval:** masked loss, confidence thresholds (0.5 floor, "no finding" exclusive), the
+  app's match order, the evidence it reads, the whole evaluation on synthetic splits; in the app, the estimate line,
+  the match option, its fallback, refusals and when the classifier is loaded.
 - **Sources:** loaders for the new sources (12-bit images, clinical-note parsing, Kermany patient-leak filter, NIH
   official test patients).
 - **Labels:** the negation-aware labeler.
@@ -697,6 +764,7 @@ src/simirad/
   explain.py             occlusion similarity heatmaps + deletion check
   region.py              region features, box-to-grid mapping, region search
   keyword.py             keyword search: evidence per finding from labels, MeSH tags and report sentences
+  findings.py            finding classifier + projection heads, finding-based retrieval evaluation, app predictor
   textsearch.py          text tower, image + text fusion, validation evaluation (opt-in fallback)
   app.py                 Gradio UI (examples, result cards, filters, heatmaps, region and text search)
   i18n.py                every user-facing string in English and French
@@ -730,6 +798,8 @@ results/                 all reported tables and figures
   text search is weak for most findings.
 * **Keyword search is only as good as the records.** It reproduces the datasets' labels, errors included (NIH's were
   mined from reports by NLP), and its report rules were checked by one annotator who wrote them, not a radiologist.
+* **The finding estimate is a model output, not a reading.** The BiomedCLIP classifier's test macro AUROC is 0.75;
+  when it is confident, every confident finding is right for 77% of queries. It never sees the patient's history.
 * **Anchoring risk.** Showing other patients' reports next to similar images can anchor a reader: visual similarity is
   not diagnostic similarity.
 

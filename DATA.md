@@ -176,6 +176,30 @@ follow-ups), so confidence intervals resample patients, not images.
 | Full NIH ChestX-ray14 (42 GB, 12 files) | too large for this demo; the documented subset `images_001` is used |
 | Kermany dataset v3 (8.4 GB, OCT included) | over the 5 GB budget; v2's chest-X-ray-only zip (1.24 GB, same images) is used |
 
+**MIMIC-CXR-JPG loader (off by default, nothing downloaded).** `sources.build_mimic_cxr` reads a release you download
+yourself after PhysioNet's credentialing (`config.yaml: datasets.mimic_cxr`, `enabled: false`; files under
+`cache.mimic_cxr`): the metadata, CheXpert-label and split CSVs (plain or `.gz`), `files/`, and optionally the reports'
+FINDINGS and IMPRESSION sections. CheXpert 1 becomes a definite finding and -1 a possible one; "no finding" only when
+CheXpert says so. The official split is kept (train / validate / test become archive / val / query), frontal views
+only, with a seeded subsample of studies (`max_studies`). Its data use agreement forbids sharing, so it would never
+enter the public demo or any published file. It has not been run on real MIMIC data here; the tests use a synthetic
+release of the same layout.
+
+## Models and the images they were trained on
+
+The finding comparison (`simirad-findings`, results/findings.md) uses three frozen image encoders. What each one saw
+before SimiRad matters: an encoder that was pretrained on a test image may embed it unusually well.
+
+| Encoder | Licence | Pretraining data | Overlap with SimiRad's images |
+|---|---|---|---|
+| BiomedCLIP (the app's) | MIT | PMC-15M: figure-caption pairs from PubMed Central articles | none known (no source here is PMC figures) |
+| RAD-DINO (`microsoft/rad-dino`) | MIT | 882,775 chest X-rays, self-supervised (no labels): MIMIC-CXR, CheXpert, NIH ChestX-ray14, PadChest, BRAX | **every NIH ChestX-ray14 image used here** (archive, validation and test) is in its published training list; none of IU X-Ray, Kermany or the TB sets |
+| torchxrayvision DenseNet121 `densenet121-res224-chex` | Apache-2.0 | CheXpert only, with its labels | none (CheXpert is not a SimiRad source) |
+
+RAD-DINO's NIH results are therefore reported separately from the other sources. Considered and not used:
+`StanfordAIMI/dinov2-base-xray-224` (its training data is not documented, so overlap cannot be checked), XraySigLIP
+(2.6 GB, non-commercial licence) and Google's CXR Foundation (gated, TensorFlow).
+
 ## Citations
 
 - Demner-Fushman D. et al. Preparing a collection of radiology examinations for distribution and retrieval. *JAMIA* 23(2):304-310, 2016.
