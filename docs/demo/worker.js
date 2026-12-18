@@ -23,7 +23,7 @@ self.onmessage = async (e) => {
       reply(id, { gpu });
     } else if (op === "load") {
       if (sessions[e.data.name]) await sessions[e.data.name].release();
-      sessions[e.data.name] = await ort.InferenceSession.create(e.data.buf, { executionProviders: [e.data.backend] });
+      sessions[e.data.name] = await ort.InferenceSession.create(e.data.buf, { executionProviders: [e.data.backend], logSeverityLevel: 3 });
       reply(id, {});
     } else if (op === "image") {
       const r = await sessions.image.run({ pixels: new ort.Tensor("float32", e.data.px, [e.data.b, 3, 224, 224]) });
