@@ -7,7 +7,8 @@ clinical note** when the source has one, with its institution, view, normalized 
 It is meant to **assist** a radiologist ("show me past cases that look like this one, and what was reported for
 them"). **It never diagnoses**, and the retrieved reports belong to other, archived patients.
 
-Project page: **https://lawl1et-1.github.io/simirad/**
+**Live demo, running in your browser:** https://lawl1et-1.github.io/simirad/demo/ (also embedded on the project page
+**https://lawl1et-1.github.io/simirad/**; English or French, dark or light). Your images never leave your device.
 
 > [!WARNING]
 > **Research prototype, not a medical device.** No regulatory clearance (CE/FDA); not validated for clinical use; must
@@ -16,8 +17,8 @@ Project page: **https://lawl1et-1.github.io/simirad/**
 
 ![SimiRad: a chest X-ray query on the left; on the right, the most similar archived exams, each with its report, institution, view and findings](docs/assets/results.jpg)
 
-<sub>The app at a desktop width: a held-out IU X-Ray query and its most similar archived exams; exams with a report
-are listed first and keep their similarity rank. IU X-Ray: Indiana University Chest X-ray Collection, Open-i /
+<sub>The browser demo at a desktop width (dark theme): a held-out IU X-Ray query and its most similar archived exams;
+exams with a report are listed first and keep their similarity rank. IU X-Ray: Indiana University Chest X-ray Collection, Open-i /
 U.S. National Library of Medicine, [CC BY-NC-ND 4.0](http://creativecommons.org/licenses/by-nc-nd/4.0/). NIH
 ChestX-ray14: NIH Clinical Center, https://nihcc.app.box.com/v/ChestXray-NIHCC (Wang et al., CVPR 2017). Kermany et
 al. (CC BY 4.0) and DermaMNIST (MedMNIST, CC BY 4.0) in the example strip. Shown downscaled.</sub>
@@ -64,7 +65,8 @@ optional: text query (BiomedCLIP text tower, alone or with the image) | region o
 | Explanations | occlusion heatmaps on the query and each result, checked with a deletion test on validation images |
 | Region search | 7 x 7 grid of projected patch features per archive image (`simirad-region-index`), aligned comparison with a one-cell shift |
 | Text search | BiomedCLIP text tower; text alone or z-scored sum with the image; evaluated on validation (`simirad-text-eval`) |
-| UI | Gradio, English only: examples strip, PNG/JPG/DICOM upload, filters by source and by finding (optional, empty by default), result cards with the report first |
+| UI | Gradio in English or French (`?lang=fr`), light or dark (`?__theme=dark`): examples strip, PNG/JPG/DICOM upload, filters by source and by finding (optional, empty by default), result cards with the report first |
+| Browser demo | the same app in plain HTML/JavaScript on GitHub Pages: ONNX models run by onnxruntime-web (WebGPU or WebAssembly), public archive from a Hugging Face dataset repo ([Online demo](#online-demo-runs-in-your-browser)) |
 
 ## Key results
 
@@ -470,6 +472,50 @@ the results above. It stays available as a clearly labelled extra benchmark of t
 `simirad-prepare --only dermamnist && simirad-embed --only dermamnist && simirad-eval --extra` writes
 [`results/extra_benchmark.md`](results/extra_benchmark.md).
 
+## Online demo (runs in your browser)
+
+The [demo](https://lawl1et-1.github.io/simirad/demo/) is a static page on GitHub Pages: **the model runs in the
+visitor's browser and uploaded images never leave the device**. It is embedded on the
+[project page](https://lawl1et-1.github.io/simirad/), whose language (EN/FR) and theme (dark by default, or light) it
+follows. `simirad-build-web` builds it step by step (`--step export|validate|guard|assets|regions|ui|upload`), and
+`python -m simirad.webtest parity|models|tokenizer` re-runs the browser checks in Chrome (Playwright).
+
+- **Model.** BiomedCLIP's image and text towers exported to ONNX and run by onnxruntime-web 1.31.1, with WebGPU when
+  the browser offers it (checked at start-up against a reference embedding; WebAssembly otherwise). Weights are stored
+  as float16 and cast to float32 inside the graph, so the arithmetic stays float32 (image 173 MB, text 220 MB). The
+  smaller variants were rejected on precision: weight-only int8 gave PyTorch's top-1 result for only 96% of 398
+  validation images (image) and 94% of 328 text queries, and dynamic int8 for 65%
+  ([results/web_models.md](results/web_models.md), [results/web_text_variants.md](results/web_text_variants.md)).
+- **Same input as the Python app, bit for bit.** The page decodes PNG itself with Pillow's mode conversions and
+  reimplements Pillow's bicubic resampler and the float32 normalization: all 101 test files (every source, 16-bit,
+  palette, interlaced, EXIF-rotated PNG, JPEG, WebP, GIF, BMP) give a bit-identical model input in Chrome
+  ([results/web_preprocess.md](results/web_preprocess.md)). The text tokenizer gives identical ids for 702 of 703
+  strings ([results/web_text.md](results/web_text.md)).
+- **Agreement with the Python app** on 50 random held-out test queries (real page in Chrome vs `simirad-app` on the
+  same archive): **identical results for all 50, with WebAssembly and with WebGPU**: the same
+  accept/refuse decision, the same top-1 and the same top-5 list in the same order (top-10 overlap 1.000), with query
+  embeddings at cosine >= 0.9999999 and a mean score difference of 7e-6. The text model agrees as closely (same top-1
+  for 120 of 120 text queries) ([results/web_agreement.md](results/web_agreement.md)).
+- **Guard.** Recalibrated on the browser model's embeddings of the same validation images (each threshold lowered by
+  1e-5): the same decision as the Python app on 7,750 of 7,751 validation, test and unsupported-type images; the one
+  difference is the image that defines a threshold, on which the Python app's own answer depends on float32 rounding
+  ([results/web_guard.md](results/web_guard.md)).
+- **Archive.** The 14,579 images whose terms allow it (IU X-Ray, NIH ChestX-ray14, Kermany), in the dataset repo
+  [Lawl1et-1/simirad-archive](https://huggingface.co/datasets/Lawl1et-1/simirad-archive): 256 px thumbnails, the exact
+  224 px images the archive vectors were computed from (for heatmaps), metadata, reports and float32 embeddings. The
+  Montgomery and Shenzhen TB sets are left out: NLM asks not to share them outside a research group.
+- **Region search** uses compressed region features: PCA to 128 dimensions stored as float16 (183 MB, downloaded on the first
+  region search). On 300 validation region searches the top result is the same as with the full features every time,
+  and the whole list of 5 in 99%; on the 50 agreement queries (a lung-zone box on each), the real page gives the
+  Python app's top result 50/50 and its whole list 48/50. With int8 the agreement stops at 97.7% (rounding of
+  near-ties) ([results/web_regions.md](results/web_regions.md)).
+- **Heatmaps** use a 5 x 5 occlusion grid on the first 3 result cards (about 100 model passes: under a minute with
+  WebGPU, one to three minutes with WebAssembly). That setting passes the held-out deletion test in 91% of 160 pairs
+  ([results/explain_check_grid5.md](results/explain_check_grid5.md)).
+- **Downloads.** The first visit fetches about 204 MB (image model and archive index), which the browser keeps (Cache
+  Storage); the text model only when a typed text is searched (the finding quick picks need none), the region features
+  only for a region search. DICOM upload is left to the local app.
+
 ## Setup
 Python **3.11**. Install a PyTorch build that matches your hardware first, then the package:
 
@@ -507,7 +553,8 @@ simirad-robustness               # augmented queries, same-patient flooding, nea
 simirad-region-index             # optional: patch features for region search (~760 MB under indexes/)
 simirad-text-eval                # optional: text-search quality on validation -> results/text_search.md
 simirad-explain-check            # optional: heatmap deletion test on validation -> results/explain_check.md
-simirad-app                      # http://127.0.0.1:7860
+simirad-app                      # http://127.0.0.1:7860  (?lang=fr for French, ?__theme=dark for dark mode)
+simirad-build-web --step ...     # optional: build the browser demo's models and assets (see Online demo)
 ```
 
 `simirad-fetch-iu` downloads and verifies only IU X-Ray. Every command accepts `--config`. `prepare`, `embed` and
@@ -612,8 +659,13 @@ src/simirad/
   region.py              region features, box-to-grid mapping, region search
   textsearch.py          text tower, image + text fusion, validation evaluation
   app.py                 Gradio UI (examples, result cards, filters, heatmaps, region and text search)
+  i18n.py                every user-facing string in English and French
+  deploy.py              the public archive (public sources only) shared by both online builds
+  web.py                 browser demo: ONNX export, variant and guard checks, assets, upload
+  webtest.py             browser checks in Chrome: preprocessing parity, models, tokenizer, agreement
 scripts/screenshots.py   reproducible screenshots of the app (Playwright, starts the app itself)
-docs/                    GitHub Pages project page
+docs/                    GitHub Pages project page (EN/FR, dark/light)
+docs/demo/               the browser demo (HTML/JS: decoder, preprocessing, tokenizer, search engine, UI)
 tests/                   pytest suite
 results/                 all reported tables and figures
 ```

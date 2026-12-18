@@ -1,10 +1,11 @@
 # SimiRad data card
 
 All data is public and was downloaded **without any login, registration or data-use agreement**, into a local
-cache (`D:/cache/...`, see `config.yaml: cache`). **No dataset images or reports are redistributed in this
-repository**, except the downscaled, attributed IU X-Ray screenshot in the README and MedMNIST thumbnails in
-`results/qualitative.png`. SimiRad is a research prototype, not a medical device. None of these datasets
-validates it for clinical use.
+cache (`D:/cache/...`, see `config.yaml: cache`). **No dataset images or reports are stored in this repository**,
+except downscaled, attributed screenshots of the app and MedMNIST thumbnails in `results/qualitative.png`. The
+browser demo redistributes small copies of the three sources whose terms allow it (see
+[Online demo](#online-demo-public-subset)). SimiRad is a research prototype, not a medical device. None of these
+datasets validates it for clinical use.
 
 ## Sources in the archive (the app's index)
 
@@ -30,6 +31,26 @@ no-derivatives), so a commercial deployment needs other data. The NLM TB sets as
 outside your research group or organization: do not copy or publish their images, and check whether showing
 them to an outside audience counts as sharing (set `enabled: false` for `montgomery` and `shenzhen` to leave
 them out).
+
+## Online demo (public subset)
+
+The [browser demo](https://lawl1et-1.github.io/simirad/demo/) and its dataset repo
+([Lawl1et-1/simirad-archive](https://huggingface.co/datasets/Lawl1et-1/simirad-archive), folder `web/`) hold **every
+image whose terms allow a public, non-commercial demo**: IU X-Ray (6,732), NIH ChestX-ray14 (3,691) and Kermany
+(4,156), that is 14,579 of the 15,121 archived images. `simirad-build-web --step assets` writes them as thumbnails
+(JPEG, longest side 256 px) and as the 224 px letterboxed images their embeddings were computed from (PNG, used for
+the heatmaps), with their metadata and reports, without local file paths; the dataset card attributes every source.
+
+- **Montgomery and Shenzhen are not published.** NLM asks not to share these sets outside a research group, so
+  they stay in the local app.
+- **IU X-Ray** is CC BY-NC-ND 4.0: the demo is non-commercial and shows the images and reports unmodified apart
+  from format and size (CC 4.0 allows such technical changes). Heatmap overlays and region outlines are drawn in the
+  visitor's browser, on request, and are not published as files.
+- **Nothing flows back.** The demo runs in the visitor's browser: uploaded images and typed text are processed on the
+  device and never sent anywhere; the only network traffic is the download of this public archive and the models.
+- The demo's guard is **recalibrated** on the validation splits of the three public sources
+  ([results/guard_public.md](results/guard_public.md)), then on the browser model's embeddings of the same images
+  ([results/web_guard.md](results/web_guard.md)).
 
 ## Download and verification
 
