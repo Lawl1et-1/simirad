@@ -67,9 +67,10 @@ class SimiIndex:
             mask |= col.str.contains(rf"(?:^|; ){re.escape(f)}(?:;|$)", regex=True).to_numpy()
         return mask
 
-    def _selector_params(self, labels=None, datasets=None, findings=None):
+    def filter_mask(self, labels=None, datasets=None, findings=None) -> np.ndarray | None:
+        """Boolean mask of the rows passing the filters, or None when there is no filter."""
         if not labels and not datasets and not findings:
-            return None, None
+            return None
         mask = np.ones(len(self.meta), dtype=bool)
         if labels:
             mask &= self.meta["label"].isin(list(labels)).to_numpy()
@@ -77,6 +78,21 @@ class SimiIndex:
             mask &= self.meta["dataset"].isin(list(datasets)).to_numpy()
         if findings:
             mask &= self.finding_mask(findings)
+        return mask
+
+    def results(self, ids: np.ndarray, scores: np.ndarray) -> pd.DataFrame:
+        """Rows `ids` (in that order) as a result table, like `search` returns."""
+        res = self.meta.iloc[np.asarray(ids, dtype=np.int64)].copy()
+        res.insert(0, "score", np.asarray(scores, dtype=np.float32))
+        res.insert(1, "index_id", np.asarray(ids, dtype=np.int64))
+        res = res.reset_index(drop=True)
+        res.insert(0, "rank", np.arange(1, len(res) + 1))
+        return res
+
+    def _selector_params(self, labels=None, datasets=None, findings=None):
+        mask = self.filter_mask(labels, datasets, findings)
+        if mask is None:
+            return None, None
         ids = np.flatnonzero(mask).astype(np.int64)
         sel = faiss.IDSelectorBatch(ids)
         if self.index_type == "hnsw":
