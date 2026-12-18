@@ -112,3 +112,39 @@ def test_rank_with_any_puts_more_findings_first():
     from simirad.keyword import Match
     ms = [Match(0, "definite", 1, {}), Match(1, "definite", 2, {}), Match(2, "possible", 2, {})]
     assert [m.row for m in rank(ms, np.array(["a", "a", "a"]))] == [1, 0, 2]
+
+
+@pytest.mark.parametrize("text,finding,status", [      # the error patterns found by the first check
+    ("No focal consolidation, suspicious pulmonary opacity, pneumothorax or pleural effusion.", "effusion", "negative"),
+    ("There are no suspicious pulmonary nodules.", "nodule", "negative"),
+    ("There is a suspicious nodule in the right upper lobe.", "nodule", "positive"),
+    ("Left lower lobe airspace disease suspicious for pneumonia.", "pneumonia", "uncertain"),
+    ("Heart size XXXX borderline enlarged.", "cardiomegaly", "uncertain"),
+    ("It would be difficult to completely exclude a superimposed pneumonia.", "pneumonia", "uncertain"),
+    ("Mild scarring and/or atelectasis in the lung bases.", "atelectasis", "uncertain"),
+    ("Atelectasis and/or scarring.", "atelectasis", "uncertain"),
+    ("No pneumothorax and/or effusion.", "effusion", "negative"),
+    ("Bilateral large pleural effusion, possibly from pleuritis.", "effusion", "positive"),
+    ("Opacity, possibly atelectasis.", "opacity", "positive"),
+    ("Pneumonia is likely.", "pneumonia", "uncertain"),
+    ("Lungs demonstrate left upper lobe airspace disease most XXXX pneumonia.", "pneumonia", "uncertain"),
+])
+def test_rules_fixed_after_the_first_check(text, finding, status):
+    from simirad.vocab import mentions
+    assert [s for f, s, *_ in mentions(text) if f == finding] == [status]
+
+
+def test_check_helpers():
+    from simirad.keyword import check_table, mention_sample, wilson
+    lo, hi = wilson(50, 50)
+    assert hi == pytest.approx(1.0) and 0.92 < lo < 0.94
+    mentions = pd.DataFrame({"study_id": [f"s{i}" for i in range(30)], "section": "findings", "finding": "effusion",
+                             "rule": ["positive"] * 10 + ["uncertain"] * 10 + ["negative"] * 10,
+                             "clause": "x", "start": 0, "end": 1})
+    first = mention_sample(mentions, {"definite": 4, "possible": 4, "negated": 4}, seed=1)
+    second = mention_sample(mentions, {"definite": 6, "possible": 6, "negated": 6}, seed=2, exclude=first)
+    assert len(first) == 12 and len(second) == 18 and not set(first["study_id"]) & set(second["study_id"])
+    judged = first.assign(judgment=first["rule"].map({"positive": "present", "uncertain": "absent",
+                                                      "negative": "absent"}))
+    t = check_table(judged).set_index("stratum")
+    assert list(t["correct"]) == [4, 0, 4] and list(t["n"]) == [4, 4, 4]

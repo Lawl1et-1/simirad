@@ -24,8 +24,11 @@ first page shows every source with matches. `main()` evaluates the search (resul
 
 from __future__ import annotations
 
+import argparse
+import hashlib
 import re
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass, field
 
@@ -355,3 +358,269 @@ def rank(matches: list[Match], datasets: np.ndarray, similarity: np.ndarray | No
         seen[g] = pos + 1
         keyed.append(((*group(m), pos, str(datasets[m.row]), m.row), m))
     return [m for _, m in sorted(keyed, key=lambda km: km[0])]
+
+
+# ------------------------------------------------------------------------------------------------- evaluation
+#
+# The rules of vocab.py were written while reading the reports of one half of the IU studies (the development
+# half); the checks only use the other half. Each round draws a stratified random sample of report mentions from
+# that half (definite, possible, negated by the rules), shuffled. The clauses are judged by hand without the rules'
+# verdict (results/keyword/check_rN.csv), which is kept apart (sample_rN.csv) and compared afterwards. Round 1
+# checked the rules as first written; its errors led to pattern fixes, checked on the development half; round 2
+# checks the fixed rules on mentions not drawn before.
+
+SPLIT_SALT = "kw-split-"
+JUDGMENTS = ("present", "uncertain", "past", "absent")   # what the clause says about the finding
+STRATA = {"definite": ("positive",), "possible": ("uncertain", "historical"), "negated": ("negative",)}
+RIGHT = {"definite": ("present",), "possible": ("uncertain", "past"), "negated": ("absent",)}
+ROUNDS = {1: {"definite": 60, "possible": 40, "negated": 50}, 2: {"definite": 40, "possible": 40, "negated": 40}}
+_KEY = ["study_id", "section", "finding", "clause", "start"]
+
+# what changed between the rounds (measured on the development half when the fixes were made)
+FIXES = """After round 1, five error patterns were fixed, by rule and not by sentence, and checked on the development
+half, where they changed 117 of its 5,352 mention verdicts (93 uncertain to negated, 17 definite to possible, 7
+possible to definite; the TB labels built with the same rules did not change):
+
+* "suspicious" hedges only what it is suspicious *for*: "no focal consolidation, suspicious pulmonary opacity,
+  pneumothorax or pleural effusion" is a list of negated findings (all 9 false matches of round 1);
+* "borderline" inside a mention ("heart size borderline enlarged") makes it possible;
+* "difficult to completely exclude", "cannot entirely exclude": an adverb no longer breaks the phrase;
+* "scarring and/or atelectasis" is uncertain;
+* a cue after a comma hedges what follows, not the mention: "large effusion, possibly from pleuritis" is an effusion.
+"""
+
+
+def development_half(study_id: str) -> bool:
+    """True for the IU studies used to write the rules; the others are held out for the checks."""
+    return int(hashlib.sha256((SPLIT_SALT + str(study_id)).encode()).hexdigest(), 16) % 2 == 0
+
+
+def held_out_mentions(meta: pd.DataFrame) -> pd.DataFrame:
+    """Every report mention of the held-out IU studies (one row per mention, one report per study)."""
+    iu = meta[meta["dataset"] == "iu_xray"].drop_duplicates("study_id")
+    rows = []
+    for r in iu[~iu["study_id"].map(development_half)].to_dict("records"):
+        for section, text in report_fields(r):
+            for c, status, a, b, s0, e0 in text_mentions(text):
+                rows.append({"study_id": r["study_id"], "section": section, "finding": c, "rule": status,
+                             "clause": text[a:b], "start": s0 - a, "end": e0 - a})
+    return pd.DataFrame(rows)
+
+
+def mention_sample(mentions: pd.DataFrame, sizes: dict[str, int], seed: int = 0,
+                   exclude: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Stratified random sample of the rules' verdicts, without the mentions in `exclude`, shuffled so that the
+    order says nothing."""
+    if exclude is not None and len(exclude):
+        seen = set(map(tuple, exclude[_KEY].astype(str).to_numpy()))
+        mentions = mentions[[tuple(x) not in seen for x in mentions[_KEY].astype(str).to_numpy()]]
+    rng = np.random.default_rng(seed)
+    parts = []
+    for stratum, statuses in STRATA.items():
+        g = mentions[mentions["rule"].isin(statuses)]
+        pick = np.sort(rng.choice(len(g), min(sizes[stratum], len(g)), replace=False))
+        parts.append(g.iloc[pick].assign(stratum=stratum))
+    sample = pd.concat(parts).sample(frac=1, random_state=seed).reset_index(drop=True)
+    sample.insert(0, "id", np.arange(1, len(sample) + 1))
+    return sample
+
+
+def current_rule(row) -> str:
+    """The present rules' verdict on a sampled mention."""
+    from .vocab import matchable, mention_status
+    return mention_status(matchable(str(row["clause"])), int(row["start"]), int(row["end"]), row["finding"])
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return float("nan"), float("nan")
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return centre - half, centre + half
+
+
+def stratum_of(rule: str) -> str:
+    return next(k for k, v in STRATA.items() if rule in v)
+
+
+def check_table(judged: pd.DataFrame, rule: str = "rule") -> pd.DataFrame:
+    """Per verdict of the rules (column `rule`): how the clauses were judged, and the share the rules got right."""
+    judged = judged.assign(stratum=judged[rule].map(stratum_of))
+    rows = []
+    for stratum in STRATA:
+        g = judged[judged["stratum"] == stratum]
+        n, k = len(g), int(g["judgment"].isin(RIGHT[stratum]).sum())
+        lo, hi = wilson(k, n)
+        rows.append({"stratum": stratum, "n": n, **{j: int((g["judgment"] == j).sum()) for j in JUDGMENTS},
+                     "correct": k, "share correct": k / n if n else float("nan"), "ci low": lo, "ci high": hi})
+    return pd.DataFrame(rows)
+
+
+def check_lines(judged: pd.DataFrame, rule: str = "rule") -> list[str]:
+    t = check_table(judged, rule).set_index("stratum")
+    lines = ["| rules said | n | judged present | uncertain | past | absent | rules right | 95% CI |",
+             "|---|---|---|---|---|---|---|---|"]
+    for stratum, r in t.iterrows():
+        lines.append(f"| {stratum} | {int(r['n'])} | {int(r['present'])} | {int(r['uncertain'])} | {int(r['past'])} | "
+                     f"{int(r['absent'])} | {r['share correct']:.0%} | {r['ci low']:.0%} to {r['ci high']:.0%} |")
+    d, p, ng = t.loc["definite"], t.loc["possible"], t.loc["negated"]
+    matches, false = int(d["n"] + p["n"]), int(d["absent"] + p["absent"])
+    lo, hi = wilson(false, matches)
+    lines += ["",
+              f"* Precision of report matches (the clause names the finding as present, uncertain or past): definite "
+              f"{int(d['n'] - d['absent'])} of {int(d['n'])}, possible {int(p['n'] - p['absent'])} of {int(p['n'])}. "
+              f"Definite matches the clause only hedges: {int(d['uncertain'])}; possible matches it states plainly: "
+              f"{int(p['present'])} (these rank lower than they should).",
+              f"* Negation: {false} of {matches} matches were negated in the clause (false matches; 95% CI "
+              f"{lo:.0%} to {hi:.0%}); {int(ng['n'] - ng['absent'])} of {int(ng['n'])} mentions the rules negated "
+              "were not negated (missed matches)."]
+    wrong = judged[[j not in RIGHT[stratum_of(v)] for j, v in zip(judged["judgment"], judged[rule])]]
+    if len(wrong):
+        lines += ["", "| finding | rules said | judged | clause | note |", "|---|---|---|---|---|"]
+        for _, r in wrong.iterrows():
+            note = r["note"] if isinstance(r["note"], str) else ""
+            lines.append(f"| {r['finding']} | {r[rule]} | {r['judgment']} | {str(r['clause']).replace('|', '/')} | "
+                         f"{note} |")
+    return lines
+
+
+def mesh_agreement(meta: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Held-out IU studies: per finding, the report rules against the hand-coded MeSH tags (an imperfect reference:
+    coders leave out minor findings and judge borderline ones)."""
+    iu = meta[meta["dataset"] == "iu_xray"].drop_duplicates("study_id")
+    iu = iu[~iu["study_id"].map(development_half)]
+    per_study = []
+    for r in iu.to_dict("records"):
+        mesh = {c for c, e in structured_evidence(r) if e.kind == "mesh" and e.status == "positive"}
+        definite, possible = set(), set()
+        for c, e in report_evidence(r):
+            (definite if e.status == "positive" else possible).add(c)
+        per_study.append((mesh, definite, possible))
+    rows = []
+    for c in FINDINGS:
+        m = np.array([c in x[0] for x in per_study])
+        d = np.array([c in x[1] for x in per_study])
+        a = d | np.array([c in x[2] for x in per_study])
+        if m.sum() + d.sum() < 5:
+            continue
+        rows.append({"finding": c, "MeSH": int(m.sum()), "report definite": int(d.sum()), "both": int((m & d).sum()),
+                     "precision vs MeSH": (m & d).sum() / d.sum() if d.sum() else np.nan,
+                     "recall vs MeSH": (m & d).sum() / m.sum() if m.sum() else np.nan,
+                     "recall incl. possible": (m & a).sum() / m.sum() if m.sum() else np.nan})
+    return pd.DataFrame(rows), len(per_study)
+
+
+def match_counts(kw: KeywordIndex, mask: np.ndarray | None = None) -> pd.DataFrame:
+    rows = []
+    for c in CONCEPTS:
+        r = kw.search(Query(c, [c]), mask=mask)
+        rows.append({"finding": c, "images": f"{r.total:,}",
+                     **{ds: f"{v['definite']:,}" + (f" + {v['possible']:,}" if v["possible"] else "")
+                        for ds, v in sorted(r.counts.items())}})
+    return pd.DataFrame(rows).fillna("")
+
+
+def load_round(folder, n: int) -> pd.DataFrame | None:
+    sample, check = folder / f"sample_r{n}.csv", folder / f"check_r{n}.csv"
+    if not (sample.exists() and check.exists()):
+        return None
+    judged = pd.read_csv(sample).merge(pd.read_csv(check)[["id", "judgment", "note"]], on="id", how="left")
+    return judged if judged["judgment"].isin(JUDGMENTS).all() else None
+
+
+def main(argv: list[str] | None = None) -> None:
+    from .config import load_config
+    from .index import SimiIndex, index_dir
+
+    ap = argparse.ArgumentParser(description="Check the keyword search's report rules and write "
+                                             "results/keyword_search.md.")
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--sample", type=int, choices=sorted(ROUNDS), default=None,
+                    help="draw the mentions of this round (sample_rN.csv) and the form to judge them (check_rN.csv)")
+    args = ap.parse_args(argv)
+    cfg = load_config(args.config)
+    idx = SimiIndex.load(index_dir(cfg, cfg["app"]["model"], cfg["app"].get("index_type", cfg["index"]["type"])))
+    folder = cfg.path("results_dir") / "keyword"
+    folder.mkdir(parents=True, exist_ok=True)
+    mentions = held_out_mentions(idx.meta)
+    if args.sample:
+        n = args.sample
+        check = folder / f"check_r{n}.csv"
+        if check.exists() and pd.read_csv(check)["judgment"].notna().any():
+            raise SystemExit(f"{check} already holds judgments")
+        earlier = [pd.read_csv(folder / f"sample_r{i}.csv") for i in ROUNDS if i < n]
+        sample = mention_sample(mentions, ROUNDS[n], seed=n, exclude=pd.concat(earlier) if earlier else None)
+        sample.to_csv(folder / f"sample_r{n}.csv", index=False)
+        sample[["id", "finding", "clause", "start", "end"]].assign(judgment="", note="").to_csv(check, index=False)
+        print(f"{len(sample)} mentions; judge each clause ({', '.join(JUDGMENTS)}) in {check}")
+        return
+    rounds = {n: load_round(folder, n) for n in ROUNDS}
+    kw = KeywordIndex(idx.meta)
+    t0 = time.perf_counter()
+    kw.evidence(NO_FINDING)
+    build = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    for c in CONCEPTS:
+        kw.search(Query(c, [c]))
+    per_query = (time.perf_counter() - t0) / len(CONCEPTS)
+    mesh, n_studies = mesh_agreement(idx.meta)
+    sizes = mentions["rule"].map(stratum_of).value_counts()
+    lines = [
+        "## Keyword search (labels and reports, no model)", "",
+        f"Archive: {len(idx.meta):,} images. Building the evidence for every finding takes {build:.1f} s once; a "
+        f"search then takes {per_query * 1000:.0f} ms on average.", "",
+        "### Report mentions checked by reading the clause (held-out half of the IU studies)", "",
+        f"The rules (vocab.py) were written on one half of the IU studies. The other half ({n_studies:,} studies, "
+        f"{len(mentions):,} mentions: {sizes.get('definite', 0):,} definite, {sizes.get('possible', 0):,} possible, "
+        f"{sizes.get('negated', 0):,} negated by the present rules) is only used here: each round draws mentions at "
+        "random, stratified by the rules' verdict and shuffled, and each clause is judged without seeing the verdict "
+        "(results/keyword/check_rN.csv; the verdicts are in sample_rN.csv). One annotator, the developer, who is not "
+        "a radiologist and who wrote the rules, so the check is not independent. Judged: present (stated, including "
+        "'consistent with'; a finding whose cause alone is hedged counts as present), uncertain (hedged: may, "
+        "possible, suggesting, versus, a differential, borderline), past (only a previous finding), absent. A "
+        "masked word (IU's de-identification left 'XXXX') was read as no word, except 'most XXXX', which both the "
+        "rules and the judge read as 'most likely'; hedges hidden by the masking are missed by both. 95% Wilson "
+        "intervals.", ""]
+    if rounds[1] is not None:
+        r1 = rounds[1]
+        r1 = r1.assign(now=[current_rule(r) for _, r in r1.iterrows()])
+        lines += [f"#### Round 1: the rules as first written ({len(r1)} mentions)", "", *check_lines(r1), "",
+                  "#### Fixes after round 1", "", FIXES, ""]
+        agree = sum(j in RIGHT[stratum_of(v)] for j, v in zip(r1["judgment"], r1["now"]))
+        lines += [f"With the fixed rules, {agree} of the {len(r1)} round-1 mentions get the judged verdict (not an "
+                  "independent estimate: these mentions showed the errors).", ""]
+    if rounds[2] is not None:
+        r2 = rounds[2]
+        changed = sum(current_rule(r) != r["rule"] for _, r in r2.iterrows())
+        assert changed == 0, "the rules changed after round 2 was drawn"
+        lines += [f"#### Round 2: the fixed rules, on new mentions ({len(r2)} mentions)", "", *check_lines(r2), ""]
+    lines += ["### Report rules against IU's MeSH tags (held-out half)", "",
+              f"{n_studies:,} studies. MeSH tags were coded by hand from the same reports, with negation resolved, but "
+              "coders leave out minor findings and decide borderline ones, so this is agreement, not accuracy. "
+              "Keyword search uses both: an IU exam matches when either names the finding.", "",
+              "| finding | MeSH | report definite | both | precision vs MeSH | recall vs MeSH | recall incl. possible |",
+              "|---|---|---|---|---|---|---|"]
+    for _, r in mesh.iterrows():
+        lines.append(f"| {r['finding']} | {r['MeSH']} | {r['report definite']} | {r['both']} | "
+                     f"{r['precision vs MeSH']:.2f} | {r['recall vs MeSH']:.2f} | {r['recall incl. possible']:.2f} |")
+    public = cfg["deploy"]["public_sources"]
+    counts = match_counts(kw, idx.meta["dataset"].isin(public).to_numpy())
+    lines += ["", "### Labels", "",
+              "NIH ChestX-ray14 and Kermany exams (and, in the local app, the tuberculosis sets) match on their "
+              "datasets' own labels, which cannot be checked without reading the images: NIH's were mined from "
+              "reports by NLP (its authors reported over 90% precision on a hand-checked subset; later studies found "
+              "more noise), Kermany's were graded by physicians, the tuberculosis sets' come with clinical readings. "
+              "Keyword search is exact with respect to these labels; their errors are its errors.", "",
+              "### Matches per finding (public archive, as in the browser demo; definite + possible)", "",
+              "The local app also searches the two tuberculosis sets, whose data are not published.", "",
+              "| " + " | ".join(counts.columns) + " |", "|" + "---|" * len(counts.columns)]
+    for _, r in counts.iterrows():
+        lines.append("| " + " | ".join(str(v) for v in r) + " |")
+    out = cfg.path("results_dir") / "keyword_search.md"
+    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(out.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    main()

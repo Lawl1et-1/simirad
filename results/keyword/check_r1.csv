@@ -1,0 +1,151 @@
+id,finding,clause,start,end,judgment,note
+1,opacity,No XXXX acute findings/opacities/infiltrates noted,23,32,absent,
+2,atelectasis,"Mild blunting left costophrenic recess, possibly mild atelectasis or scarring",54,65,uncertain,
+3,pneumonia,Right middle lobe and lower lobe pneumonia,33,42,present,
+4,effusion,"Lungs are clear without focal areas of consolidation, pleural effusion, or pneumothorax",62,70,absent,
+5,opacity,Mild patchy bibasilar airspace disease most XXXX representing atelectasis given the low lung volumes,22,38,present,the opacity is described; only its cause is hedged
+6,pneumothorax,No effusion or pneumothorax,15,27,absent,
+7,opacity,atelectasis/airspace disease,12,28,present,a fragment naming the opacity as atelectasis/airspace disease
+8,effusion,Stable blunting of right costophrenic XXXX with small pleural effusion versus thickening and associated healed right rib deformities,62,70,uncertain,
+9,pneumothorax,"No focal consolidation, suspicious pulmonary opacity, pneumothorax or definite pleural effusion",54,66,absent,
+10,nodule,Bony overlap in the lung apices could obscure a small pulmonary nodule,64,70,uncertain,a nodule could be hidden; none is described
+11,effusion,No effusions,3,12,absent,
+12,nodule,"7mm non calcified nodule, XXXX in appearance, recommend CT chest without contrast",18,24,present,
+13,effusion,"No focal consolidation, suspicious pulmonary opacity, pleural effusion, or pneumothorax",62,70,absent,
+14,edema,Mild interstitial edema,18,23,present,
+15,mass,Suspected left hilar mass with obstructive atelectasis,21,25,uncertain,
+16,opacity,Stable interstitial markings and prominent bibasilar airspace opacities which XXXX represent atelectasis,53,71,present,the opacities are described; only their cause is hedged
+17,opacity,"No pneumothorax, pleural effusion or suspicious focal air space opacity",54,71,absent,
+18,fibrosis,"Emphysema with increased lung markings markings, possibly superimposed chronic lung disease/fibrosis",92,100,uncertain,
+19,cardiomegaly,Accounting for technical factors heart size XXXX borderline enlarged,33,68,uncertain,borderline
+20,atelectasis,There is mild XXXX scarring and/or atelectasis in the lung bases,35,46,uncertain,scarring and/or atelectasis: a differential
+21,consolidation,"No focal consolidation, pneumothorax, or pleural effusion identified",9,22,absent,
+22,hernia,"There is an air-fluid level in the middle mediastinum, most XXXX secondary to a large hiatal hernia",93,99,uncertain,most XXXX (likely) secondary to a hernia
+23,opacity,Streaky bibasilar opacities most suggestive of atelectasis with hypoventilation,18,27,present,the opacities are described; only their cause is hedged
+24,atelectasis,Patchy left upper right basilar atelectasis,32,43,present,
+25,consolidation,"No focal airspace consolidation, pleural effusion, or pneumothorax",18,31,absent,
+26,opacity,Left lower lobe airspace disease suspicious for pneumonia,16,32,present,the airspace disease is described; pneumonia is what is suspected
+27,atelectasis,Basilar atelectasis,8,19,present,
+28,nodule,There are no suspicious pulmonary nodules or infiltrates,34,41,absent,
+29,atelectasis,There is XXXX opacity left lung base may represent atelectasis or early infiltrate,51,62,uncertain,
+30,nodule,Stable right infrahilar nodular density (lateral view),24,31,present,
+31,pneumothorax,No consolidation or pneumothorax,20,32,absent,
+32,granuloma,Mediastinal calcifications and dense nodule in the lingula suggest a previous granulomatous process,78,91,uncertain,suggest a previous granulomatous process
+33,cardiomegaly,There is mild cardiomegaly,14,26,present,
+34,pneumothorax,No pleural effusions or pneumothoraces,24,38,absent,
+35,effusion,"Low lung volumes without focal consolidation, pneumothorax or large pleural effusion",76,84,absent,no large effusion; a small one is not described either
+36,opacity,Patchy airspace disease is present in the right middle lobe,7,23,present,
+37,emphysema,Lungs are hyperexpanded with flattening of the diaphragms consistent with emphysematous change,74,87,present,
+38,atelectasis,"Underinflated lungs with elevation of the left diaphragm and patchy airspace disease in the left base, probably mostly atelectasis",119,130,uncertain,
+39,edema,Cardiomegaly with central vascular congestion and increased interstitial opacities suggesting mild interstitial pulmonary edema,122,127,uncertain,suggesting
+40,nodule,No suspicious pulmonary mass or nodule is seen,32,38,absent,
+41,edema,Mild congestion without edema,24,29,absent,
+42,opacity,"Left lower lobe airspace disease and bilateral pleural effusions, left greater than right",16,32,present,
+43,effusion,No pneumothorax or pleural effusion,27,35,absent,
+44,opacity,There is increased right upper lobe opacities XXXX compared to the prior study,36,45,present,
+45,granuloma,5 mm right apical granuloma unchanged,18,27,present,
+46,infiltration,"Right lung bronchovascular crowding and indistinct vascular margination which may be secondary to crowding, infiltrates or pulmonary edema",108,119,uncertain,a differential
+47,consolidation,"No focal alveolar consolidation, no definite pleural effusion seen",18,31,absent,
+48,effusion,No lobar consolidation or pleural effusion,34,42,absent,
+49,opacity,"The lungs are normally inflated without evidence of focal airspace disease, pleural effusion, or pneumothorax",58,74,absent,
+50,pneumothorax,"No focal consolidation, pneumothorax, or pleural effusion identified",24,36,absent,
+51,effusion,"Bilateral large pleural effusion, possibly from pleuritis or sympathetic from the known pancreatitis",24,32,present,the effusions are described; only their cause is hedged
+52,effusion,There is no pleural effusion or pneumothorax,20,28,absent,
+53,emphysema,Changes in the lungs consistent with COPD/emphysema,42,51,present,consistent with: read as stated
+54,edema,"Prominent interstitial markings in the central lungs and bases which may be secondary to low lung volumes with bronchovascular crowding, differential considerations include interstitial infiltrates of inflammatory or infectious etiology and mild pulmonary edema",256,261,uncertain,a differential
+55,consolidation,"No focal consolidation, pneumothorax or pleural effusion",9,22,absent,
+56,effusion,"No focal consolidation, effusion, or pneumothorax",24,32,absent,
+57,pneumothorax,There is no pneumothorax,12,24,absent,
+58,edema,"No pneumonia, effusions, edema, pneumothorax, adenopathy, nodules or masses",25,30,absent,
+59,emphysema,"Hyperinflated lungs with flattening of diaphragms, compatible with emphysema",67,76,present,compatible with: read as stated
+60,pneumothorax,No pneumothorax or pleural effusion,3,15,absent,
+61,opacity,Question patchy opacity left base,16,23,uncertain,
+62,granuloma,Calcified granulomas,10,20,present,
+63,pneumothorax,No pleural effusions or pneumothoraces,24,38,absent,
+64,atelectasis,Question left basilar atelectasis versus infiltrate,22,33,uncertain,
+65,opacity,No suspicious pulmonary opacities,24,33,absent,
+66,atelectasis,Mild right basilar airspace consolidation may represent atelectasis versus infiltrate,56,67,uncertain,
+67,infiltration,This may represent acute infiltrate or developing density,25,35,uncertain,
+68,pneumothorax,No pneumothorax or effusion,3,15,absent,
+69,cardiomegaly,"Moderate bilateral interstitial edema, with cardiomegaly and bilateral effusion consistent with moderate cardiac failure",44,56,present,
+70,cardiomegaly,Cardiomegaly with unfolded aorta,0,12,present,
+71,opacity,There is no focal air space opacity to suggest a pneumonia,18,35,absent,
+72,infiltration,"Question concomitant left basilar opacity, may represent atelectasis or infiltrate",72,82,uncertain,
+73,atelectasis,Basilar atelectasis with XXXX posterior recess pleural effusions,8,19,present,
+74,effusion,Residual small left effusion and questionable small right pleural effusion,20,28,present,
+75,granuloma,A calcific density in the left midlung zone XXXX represents old granulomatous disease,64,77,present,the masked word before 'represents' may be a hedge
+76,atelectasis,Low lung volumes with right basilar atelectasis,36,47,present,
+77,effusion,No definite pleural effusions,20,29,absent,no definite: read as negative
+78,emphysema,Hyperexpanded lungs suggesting emphysema,31,40,uncertain,suggesting
+79,cardiomegaly,Mild cardiomegaly,5,17,present,
+80,infiltration,"Small focal opacity in the left upper lobe, differential diagnosis includes subsegmental atelectasis, small infiltrate, scarring, followup recommended",108,118,uncertain,a differential
+81,effusion,No pleural effusion or pneumothorax is seen,11,19,absent,
+82,effusion,This may represent pleural effusion or pleural reaction,27,35,uncertain,
+83,cardiomegaly,Cardiomegaly and mild vascular prominence,0,12,present,
+84,pneumothorax,No pneumothorax or pleural effusion,3,15,absent,
+85,effusion,"No lobar consolidation, large pleural effusion or pneumothorax",38,46,absent,no large effusion
+86,effusion,"Specifically, no evidence of focal consolidation, pneumothorax, or pleural effusion",75,83,absent,
+87,consolidation,"Grossly clear lungs, without focal airspace consolidation, pleural effusion, or pneumothorax",44,57,absent,
+88,effusion,Small left pleural effusion,19,27,present,
+89,opacity,There is a approximately 4 cm opacity with one XXXX margin and the other ill-defined in the lateral lower left lung is seen on the PA view,30,37,present,
+90,pneumothorax,No large pleural effusion or pneumothorax,29,41,absent,
+91,consolidation,"No focal consolidation, suspicious pulmonary opacity, pneumothorax or definite pleural effusion",9,22,absent,
+92,opacity,"There are small nodular opacities projecting over the right base in the right costophrenic sulcus, posterior right 9th rib and the anterior T10 vertebral body",24,33,present,
+93,effusion,"No lobar consolidation, pleural effusion",32,40,absent,
+94,effusion,There is moderate left pleural effusion and small right pleural effusion,31,39,present,
+95,effusion,Lungs are clear no effusions or edema,19,28,absent,
+96,opacity,"No pneumothorax, pleural effusion, or focal airspace disease",44,60,absent,
+97,mass,Interval decrease in size of numerous pulmonary nodules and masses,60,66,present,decreased but still present
+98,emphysema,There are mild bilateral prominent lung interstitial opacities consistent with emphysematous disease,79,92,present,
+99,mass,No other nodules or masses,20,26,absent,
+100,opacity,"Low lung volumes with streaky bibasilar opacities, XXXX subsegmental atelectasis over infiltrate",40,49,present,
+101,cardiomegaly,Stable mild cardiomegaly,12,24,present,
+102,opacity,opacities compatible with atelectasis,0,9,present,
+103,opacity,"A few XXXX opacities are present in the left base, the appearance which XXXX scarring or atelectasis",11,20,present,
+104,effusion,"No pneumothorax, pleural effusion or airspace consolidation",25,33,absent,
+105,effusion,"No focal alveolar consolidation, no definite pleural effusion seen",53,61,absent,no definite: read as negative
+106,granuloma,Stable calcified granuloma within the right upper lung,17,26,present,
+107,atelectasis,There is bibasal interstitial opacity and left basal platelike opacity XXXX due to discoid atelectasis and/or XXXX scarring,91,102,uncertain,"masked word, then due to atelectasis and/or scarring"
+108,opacity,"Interval increased bilateral interstitial opacities, with probable left lower lobe infiltrate",42,51,present,
+109,opacity,Lungs demonstrate left lower lobe air space opacity with XXXX atelectasis without significant change,34,51,present,
+110,edema,This may be related to chronic interstitial changes or edema,55,60,uncertain,
+111,opacity,There is bibasal interstitial opacity and left basal platelike opacity XXXX due to discoid atelectasis and/or XXXX scarring,30,37,present,
+112,nodule,Left base airspace disease and nodular opacity in the right midlung,31,38,present,
+113,nodule,regarding possible lung nodules at XXXX hours XXXX/,24,31,uncertain,
+114,opacity,Focal opacity is noted in the left midlung overlying the 9th posterior rib which XXXX represents healing rib callus,6,13,present,"the opacity is a healing rib callus, not a lung finding"
+115,pneumothorax,No pneumothorax or pleural effusion,3,15,absent,
+116,cardiomegaly,Slight cardiomegaly,7,19,present,
+117,edema,"No pneumonia, effusions, edema, pneumothorax, adenopathy, nodules or masses",25,30,absent,
+118,mass,No suspicious pulmonary nodules or masses,35,41,absent,
+119,granuloma,A few calcified granulomata are noted,16,27,present,
+120,pneumothorax,No large pleural effusion or pneumothorax,29,41,absent,no large
+121,granuloma,Right hilar and right lung base calcifications are compatible with old granulomatous disease,71,84,present,compatible with: read as stated
+122,consolidation,No focal lung consolidation,14,27,absent,
+123,opacity,Left upper lobe nodular opacity (anterior first rib interspace) may be exaggerated by overlapping bone silhouettes,24,31,present,the opacity is described; only its size is hedged
+124,granuloma,There are calcified granulomas at the right perihilar regions appear stable,20,30,present,
+125,pneumothorax,No pneumothorax,3,15,absent,
+126,opacity,"6 cm nodular opacity in the right upper lobe between the anterior second and third ribs, which could represent focal infiltrate or lung nodule",13,20,present,the opacity is described; only its cause is hedged
+127,pneumothorax,No pleural effusion or pneumothorax,23,35,absent,
+128,opacity,Followup examination is suggested following treatment to confirm clearing of the opacities,81,90,present,a follow-up recommendation; the opacities exist now
+129,effusion,Left-sided small pleural effusion versus extrapleural fat or scarring,25,33,uncertain,versus
+130,pneumothorax,"No focal consolidation, suspicious pulmonary opacity, pneumothorax or definite pleural effusion",54,66,absent,
+131,effusion,No pneumothorax or pleural effusion,27,35,absent,
+132,effusion,No pneumothorax or pleural effusion,27,35,absent,
+133,pneumonia,Left lower lobe airspace disease suspicious for pneumonia,48,57,uncertain,suspicious for
+134,atelectasis,opacities in the right lower lung representing atelectasis versus scarring,47,58,uncertain,versus
+135,opacity,There has been interval development of some XXXX bandlike opacities in left base,58,67,present,
+136,infiltration,"Prominent interstitial markings in the central lungs and bases which may be secondary to low lung volumes with bronchovascular crowding, differential considerations include interstitial infiltrates of inflammatory or infectious etiology and mild pulmonary edema",186,197,uncertain,a differential
+137,pneumothorax,No pneumothorax or pleural effusions,3,15,absent,
+138,pneumonia,"No pneumonia, effusions, edema, pneumothorax, adenopathy, nodules or masses",3,12,absent,
+139,granuloma,Calcified granuloma is present in the left lung,10,19,present,
+140,pneumothorax,"There is increased size of left pneumothorax, with XXXX partial collapse of the left upper and lower lobes",32,44,present,
+141,atelectasis,Bronchovascular crowding versus atelectasis within the right lung base otherwise no acute cardiopulmonary disease,32,43,uncertain,versus
+142,cardiomegaly,Borderline enlarged heart,11,25,uncertain,borderline
+143,opacity,"No focal consolidation, suspicious pulmonary opacity, large pleural effusion, or pneumothorax is identified",45,52,absent,
+144,pneumonia,It would be difficult to completely exclude a superimposed pneumonia,59,68,uncertain,difficult to exclude
+145,nodule,Correlation with prior radiographs would be helpful to identify the location of the previously described nodule,105,111,past,"previously described, not located on this exam"
+146,opacity,"There are streaky opacities in the lung bases unchanged, XXXX chronic atelectasis",18,27,present,
+147,pneumothorax,"Negative for focal pulmonary consolidation, pleural effusion, or pneumothorax",65,77,absent,
+148,edema,"Marked bronchovascular crowding, indistinct vascular margination may be secondary to crowding, mild pulmonary edema, interstitial infiltrates difficult to exclude",110,115,uncertain,may be secondary to
+149,infiltration,The lungs are clear without focal infiltrate,34,44,absent,
+150,nodule,There are multiple reticular-nodular opacities in the upper lobes bilaterally which appear grossly stable from the prior study,29,36,present,

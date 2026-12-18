@@ -1,0 +1,121 @@
+id,study_id,section,finding,rule,clause,start,end,stratum
+1,CXR221,impression,atelectasis,uncertain,"Mild blunting left costophrenic recess, possibly mild atelectasis or scarring",54,65,possible
+2,CXR2245,findings,pneumothorax,negative,"Lungs are clear without focal consolidation, pneumothorax, or pleural effusion",45,57,negated
+3,CXR2957,findings,opacity,uncertain,Air space disease and/or atelectasis is noted in right lung base,0,17,possible
+4,CXR2421,findings,atelectasis,positive,opacities are unchanged and compatible with subsegmental atelectasis or scarring,57,68,definite
+5,CXR1513,impression,atelectasis,uncertain,"Mild streakiness, subsegmental atelectasis versus early infiltrate right lower lobe",31,42,possible
+6,CXR342,impression,cardiomegaly,positive,Mild cardiomegaly,5,17,definite
+7,CXR2661,findings,cardiomegaly,positive,Mild cardiomegaly,5,17,definite
+8,CXR1718,findings,edema,uncertain,Question edema or atypical infection?,9,14,possible
+9,CXR200,findings,effusion,negative,No pleural effusion or pneumothorax is seen,11,19,negated
+10,CXR1243,impression,atelectasis,positive,Left pleural effusion with adjacent atelectasis,36,47,definite
+11,CXR3185,findings,effusion,negative,There is no pneumothorax or pleural effusion,36,44,negated
+12,CXR420,impression,nodule,uncertain,Consider oblique images to exclude true nodule,40,46,possible
+13,CXR3774,findings,granuloma,positive,Right lower lung granuloma,17,26,definite
+14,CXR397,findings,nodule,positive,There is a XXXX 7 XXXX nodular density at the left lung base,23,30,definite
+15,CXR2931,findings,atelectasis,uncertain,"opacities are seen in the left lower lobe and left costodiaphragmatic XXXX, which could represent scarring or atelectasis",110,121,possible
+16,CXR2494,findings,granuloma,positive,There is a left midlung calcified granuloma,34,43,definite
+17,CXR3173,findings,pneumothorax,negative,No pneumothorax,3,15,negated
+18,CXR1174,findings,infiltration,positive,"Right middle lobe with increased opacities, XXXX representative of infiltrate",67,77,definite
+19,CXR2149,findings,consolidation,negative,No focal areas of pulmonary consolidation,28,41,negated
+20,CXR387,findings,mass,uncertain,There is left hilar enlargement with partial opacification of the left upper lobe suggestive of hilar mass with obstructive atelectasis,102,106,possible
+21,CXR730,impression,granuloma,positive,Calcified stable right midlung granulomas,31,41,definite
+22,CXR3544,findings,opacity,positive,opacities XXXX reflecting atelectasis versus bronchovascular crowding,0,9,definite
+23,CXR2165,impression,atelectasis,uncertain,Left base could be atelectasis or pneumonia,19,30,possible
+24,CXR1624,findings,granuloma,uncertain,"Heart size mildly enlarged, stable mediastinal and hilar contours, mediastinal calcifications suggest a previous granulomatous process",113,126,possible
+25,CXR2962,impression,cardiomegaly,positive,Stable cardiomegaly with no focal airspace disease,7,19,definite
+26,CXR1079,findings,atelectasis,positive,There is minimal right basilar atelectasis,31,42,definite
+27,CXR2815,findings,granuloma,positive,Granulomatous sequela are noted,0,13,definite
+28,CXR3870,impression,effusion,uncertain,Worsening bilateral lower lobe opacities which are most XXXX due to enlarging bilateral pleural effusions,96,105,possible
+29,CXR2476,findings,pneumothorax,negative,No pleural effusion or pneumothorax is seen,23,35,negated
+30,CXR2143,impression,nodule,positive,Couple scattered small calcified nodules compatible with old granulomatous disease,33,40,definite
+31,CXR1556,impression,infiltration,positive,Left basilar mixed interstitial and alveolar infiltrate,45,55,definite
+32,CXR177,findings,cardiomegaly,positive,The heart size is enlarged,4,26,definite
+33,CXR2615,impression,cardiomegaly,positive,Cardiomegaly and small bilateral pleural effusions,0,12,definite
+34,CXR1082,findings,effusion,negative,"No focal airspace opacities, pneumothorax or pleural effusion",53,61,negated
+35,CXR1906,impression,atelectasis,uncertain,Streaky bibasilar opacities most suggestive of atelectasis with hypoventilation,47,58,possible
+36,CXR1039,findings,effusion,negative,No pneumothorax or pleural effusion,27,35,negated
+37,CXR1236,findings,pneumothorax,negative,"The lungs are clear of focal airspace disease, pneumothorax, or pleural effusion",47,59,negated
+38,CXR2250,impression,cardiomegaly,positive,Cardiomegaly with especially enlarged left atrium with postoperative changes of mitral valve surgery,0,12,definite
+39,CXR2185,impression,atelectasis,uncertain,Low lung volumes with bibasilar streaky opacities most XXXX representing subsegmental atelectasis,86,97,possible
+40,CXR1808,findings,edema,negative,There is no pulmonary edema,22,27,negated
+41,CXR1088,impression,atelectasis,uncertain,"Small streaky opacity lateral right lung, subsegmental atelectasis versus scarring",55,66,possible
+42,CXR1073,findings,effusion,negative,There is no pneumothorax or large pleural effusion,42,50,negated
+43,CXR1423,impression,cardiomegaly,uncertain,"Borderline cardiomegaly, otherwise unremarkable exam",11,23,possible
+44,CXR1944,impression,granuloma,uncertain,"This may represent residua of a healed rib fracture, possibly an osteocartilaginous lesion, or conceivably a granuloma which is difficult to see on the lateral view",109,118,possible
+45,CXR389,findings,opacity,negative,"No focal air space opacities, pleural effusion, or pneumothorax",9,28,negated
+46,CXR3375,findings,effusion,negative,No pneumothorax or pleural effusion,27,35,negated
+47,CXR3387,findings,opacity,uncertain,"There is slightly increased XXXX opacity of the right base compared to the left which may minimal right basilar airspace disease, XXXX in the right middle lobe",112,128,possible
+48,CXR235,findings,edema,positive,"There are mild diffuse bilateral interstitial opacities, XXXX pulmonary edema",72,77,definite
+49,CXR1649,findings,effusion,positive,"There is a moderate layering left pleural effusion, grossly stable",42,50,definite
+50,CXR1668,findings,opacity,positive,The additional nodular opacities consistent with chronic granulomatous disease,23,32,definite
+51,CXR47,impression,edema,negative,No edema,3,8,negated
+52,CXR1947,findings,pneumothorax,negative,No pneumothorax,3,15,negated
+53,CXR736,impression,opacity,positive,Left basilar opacity compatible pleural effusion and atelectasis,13,20,definite
+54,CXR1583,findings,consolidation,negative,"No focal alveolar consolidation, no definite pleural effusion seen",18,31,negated
+55,CXR1478,findings,granuloma,uncertain,"Stable cardiomediastinal silhouette with normal heart size, mediastinal calcifications suggest a previous granulomatous process",106,119,possible
+56,CXR1035,impression,nodule,positive,Vague nodular opacities in the right lung zone may represent dilated bronchi filled with mucous or possibly focal areas of peribronchial pneumonia,6,13,definite
+57,CXR3911,impression,effusion,negative,No pneumonia or effusion,16,24,negated
+58,CXR3983,findings,effusion,negative,No pneumothorax or pleural effusions,27,36,negated
+59,CXR1043,impression,effusion,positive,Interval improvement in aeration of lung bases and pleural effusions,59,68,definite
+60,CXR1131,findings,granuloma,positive,"Calcified granuloma, right lung base",10,19,definite
+61,CXR483,findings,pneumothorax,negative,No pneumothorax or pleural effusion,3,15,negated
+62,CXR2814,impression,effusion,uncertain,Lateral view somewhat limited however small bilateral pleural effusions suspected,62,71,possible
+63,CXR2574,impression,granuloma,positive,Calcified 5 mm right midlung granuloma,29,38,definite
+64,CXR3174,impression,opacity,positive,Hyperinflation with chronic upper lobe reticular-nodular pleural-parenchymal opacities and hilar retraction,77,86,definite
+65,CXR3393,findings,consolidation,negative,"Negative for pneumothorax, pleural effusion or focal airspace consolidation",62,75,negated
+66,CXR1972,impression,atelectasis,uncertain,airspace opacity in the left upper lung which may represent streaky atelectasis or resolving pneumonia,68,79,possible
+67,CXR1626,impression,nodule,uncertain,Diagnostic considerations would include primary lung carcinoma with metastatic nodules versus secondary metastatic disease from known brain tumor,79,86,possible
+68,CXR3559,findings,pneumothorax,negative,"Negative for focal pulmonary consolidation, pleural effusion, or pneumothorax",65,77,negated
+69,CXR1621,findings,granuloma,positive,Calcified granuloma in the right lower lobe is stable in appearance XXXX compared to the previous examinations,10,19,definite
+70,CXR3734,findings,effusion,negative,No pneumothorax or pleural effusion,27,35,negated
+71,CXR3916,findings,edema,negative,"No pneumonia, effusions, edema, pneumothorax, adenopathy, nodules or masses",25,30,negated
+72,CXR3813,findings,infiltration,uncertain,There is XXXX opacity left lung base may represent atelectasis or early infiltrate,72,82,possible
+73,CXR856,impression,cardiomegaly,positive,Stable mild cardiomegaly,12,24,definite
+74,CXR270,findings,pneumothorax,negative,"The lungs are clear of focal airspace disease, pneumothorax, or pleural effusion",47,59,negated
+75,CXR1497,findings,effusion,negative,No pneumothorax or pleural effusion is seen,27,35,negated
+76,CXR2551,findings,pneumothorax,negative,No pleural effusions or pneumothoraces,24,38,negated
+77,CXR2044,findings,effusion,negative,No large pleural effusion,17,25,negated
+78,CXR1319,findings,effusion,negative,No pleural effusion or pneumothorax is seen,11,19,negated
+79,CXR1220,findings,effusion,uncertain,"No focal consolidation, pneumothorax, or large pleural effusion identified (blunting of costophrenic recesses bilaterally may represent small effusions or pleural thickening/scar",142,151,possible
+80,CXR3111,findings,edema,uncertain,Stable mild bilateral interstitial opacities in which may represent mild pulmonary edema,83,88,possible
+81,CXR1389,impression,emphysema,uncertain,Overexpanded lungs suggests emphysema,28,37,possible
+82,CXR36,findings,consolidation,negative,"Specifically, no evidence of focal consolidation, pneumothorax, or pleural effusion",35,48,negated
+83,CXR2200,impression,atelectasis,uncertain,Bibasilar atelectasis versus scarring,10,21,possible
+84,CXR1951,findings,effusion,negative,"No consolidation, pneumothorax or large pleural effusion",48,56,negated
+85,CXR152,findings,effusion,negative,"No alveolar consolidation, no findings of pleural effusion",50,58,negated
+86,CXR2657,impression,edema,uncertain,"Probable interstitial edema, less XXXX fibrosis",22,27,possible
+87,CXR802,impression,infiltration,uncertain,"Marked bronchovascular crowding, indistinct vascular margination may be secondary to crowding, mild pulmonary edema, interstitial infiltrates difficult to exclude",130,141,possible
+88,CXR2577,findings,opacity,uncertain,"There are XXXX XXXX opacities, atelectasis versus airspace disease",50,66,possible
+89,CXR437,findings,effusion,negative,No pleural effusion or pneumothorax,11,19,negated
+90,CXR2642,impression,emphysema,uncertain,This is superimposed on a background of probable emphysematous lung,49,62,possible
+91,CXR1470,findings,effusion,negative,There is no pneumothorax or large pleural effusion,42,50,negated
+92,CXR1649,impression,atelectasis,uncertain,"Bibasilar airspace disease, possibly atelectasis",37,48,possible
+93,CXR3303,impression,nodule,positive,"Vague nodular opacity in the right lobe, which could represent focal infiltrate or nodule",6,13,definite
+94,CXR3873,impression,opacity,positive,Approximately 1 cm right middle lobe nodular opacity,45,52,definite
+95,CXR1372,impression,atelectasis,uncertain,"Mild bibasilar airspace disease, probably atelectasis",42,53,possible
+96,CXR235,impression,infiltration,uncertain,"opacities overlying the left lung base on the frontal view, possibly lingular atelectasis or infiltrate",93,103,possible
+97,CXR612,findings,opacity,positive,"There is stable cardiomegaly, with persistent bibasilar opacities XXXX atelectasis and/or infiltrate",56,65,definite
+98,CXR2280,impression,granuloma,uncertain,These most XXXX represent calcified small granulomas,42,52,possible
+99,CXR3884,impression,opacity,positive,Bilateral interstitial opacities and central vascular congestion XXXX interstitial edema,23,32,definite
+100,CXR3794,impression,opacity,positive,6 mm left lung nodular opacity,23,30,definite
+101,CXR1728,impression,pneumonia,positive,After further review with staff radiologist there is a right upper lobe focal opacity XXXX reflecting pneumonia,102,111,definite
+102,CXR648,findings,pneumothorax,negative,"The lungs are mildly hypoinflated but grossly clear of focal airspace disease, pneumothorax or pleural effusion",79,91,negated
+103,CXR3170,findings,pneumothorax,positive,Pleural effusions or pneumothorax,21,33,definite
+104,CXR2150,findings,granuloma,uncertain,"Small nodule seen in the left upper lung, possibly granuloma",51,60,possible
+105,CXR1064,findings,opacity,uncertain,There is stable elevation of the right hemidiaphragm with questionable increased right basilar airspace opacities,95,113,possible
+106,CXR237,findings,opacity,negative,"The lungs are clear without focal airspace opacity, pleural effusion, or pneumothorax",34,50,negated
+107,CXR3210,findings,pneumothorax,negative,"No focal consolidation, pleural effusion, or pneumothorax identified",45,57,negated
+108,CXR1237,findings,opacity,negative,"No focal air space opacities, pleural effusion, or pneumothorax",9,28,negated
+109,CXR1200,findings,infiltration,uncertain,Small right juxtahilar opacity may represent infiltrate,45,55,possible
+110,CXR3541,impression,atelectasis,positive,Bilateral lower lobe focal atelectasis,27,38,definite
+111,CXR774,impression,emphysema,positive,Emphysema without acute cardiopulmonary process,0,9,definite
+112,CXR2069,findings,edema,negative,"No pneumonia, effusions, edema, pneumothorax, adenopathy, nodules or masses",25,30,negated
+113,CXR3074,findings,pneumonia,uncertain,Vague patchy opacity in the right midlung which may represent early pneumonia,68,77,possible
+114,CXR53,findings,effusion,negative,There is no large pleural effusion,26,34,negated
+115,CXR372,findings,effusion,uncertain,Left retrocardiac airspace disease with blunted posterior costophrenic XXXX on lateral view suggesting small pleural effusion,117,125,possible
+116,CXR2163,impression,nodule,positive,"However, given the presence of small nodules on the XXXX chest CT scan and patient history of prostate cancer, recommend further evaluation with XXXX scan (unless already recently performed)",37,44,definite
+117,CXR2922,findings,granuloma,uncertain,Right hilar calcification suggests a previous granulomatous process,46,59,possible
+118,CXR3029,findings,effusion,negative,No pleural effusion or pneumothorax,11,19,negated
+119,CXR1525,findings,opacity,positive,"Within the right lung, there are increased interstitial opacities within the medial right lung base and right upper lobe, with patchy airspace opacity within the right lung apex",134,150,definite
+120,CXR144,findings,atelectasis,uncertain,This most XXXX represents atelectasis given the low lung volumes,26,37,possible
