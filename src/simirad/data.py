@@ -367,13 +367,16 @@ def build_source(cfg_ds: dict, role: str, roots: dict[str, Path], seed: int, ima
                                  val_fraction=cfg_ds.get("val_fraction", 0.05), seed=seed)
         return FolderDataset(root / "images", split=role, labels_csv=csv_path, max_samples=max_n, seed=seed,
                              name=cfg_ds["name"], image_size=image_size, resize=cfg_ds.get("resize", "pad"))
-    if kind in ("nih_cxr14", "kermany", "montgomery", "shenzhen"):
+    if kind in ("nih_cxr14", "kermany", "montgomery", "shenzhen", "mimic_cxr"):
         from .sources import build_source_csv, image_dir
 
         root = Path(cfg_ds.get("root") or roots[cfg_ds.get("cache_key", kind)])
         kw = {"val_fraction": cfg_ds.get("val_fraction", 0.1)}
         if kind in ("montgomery", "shenzhen"):
             kw["query_fraction"] = cfg_ds.get("query_fraction", 0.2)
+        if kind == "mimic_cxr":                         # official split; optional reports, views, subsample
+            kw = {"reports_root": cfg_ds.get("reports_root"), "views": cfg_ds.get("views", ["frontal"]),
+                  "max_studies": cfg_ds.get("max_studies")}
         csv_path = build_source_csv(kind, root, seed=seed, **kw)
         return FolderDataset(image_dir(kind, root), split=role, labels_csv=csv_path, max_samples=max_n, seed=seed,
                              name=cfg_ds["name"], image_size=image_size, resize=cfg_ds.get("resize", "pad"))

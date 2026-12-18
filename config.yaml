@@ -12,6 +12,7 @@ cache:
   nih_cxr14: D:/cache/nih_cxr14       # NIH ChestX-ray14 subset (images_001.tar.gz) + official metadata
   kermany: D:/cache/kermany           # Kermany pediatric CXR (Mendeley v2 ChestXRay2017.zip)
   nlm_tb: D:/cache/nlm_tb             # NLM Montgomery + Shenzhen TB sets (files verified against NLM's zips)
+  mimic_cxr: D:/cache/mimic_cxr       # MIMIC-CXR-JPG, only if you download it yourself (credentialed; see datasets)
   tmp: D:/cache/tmp                   # -> TMP, TEMP, TMPDIR, GRADIO_TEMP_DIR
   matplotlib: D:/cache/matplotlib     # -> MPLCONFIGDIR (font cache)
 
@@ -90,6 +91,18 @@ datasets:
     modality: chest X-ray
     query_fraction: 0.2
     val_fraction: 0.1
+    benchmark: false
+  # MIMIC-CXR-JPG v2.0.0 (Beth Israel Deaconess, Boston): images, reports and CheXpert labels. Credentialed access
+  # on PhysioNet (training + data use agreement): SimiRad never downloads it. Put the release in cache: mimic_cxr
+  # (the three CSVs and files/), optionally the reports, then set enabled: true. Its licence forbids sharing: it is
+  # never part of the online demo (deploy: public_sources). Uncertain CheXpert labels become "possible" findings.
+  - name: mimic_cxr
+    type: mimic_cxr
+    enabled: false
+    modality: chest X-ray
+    reports_root: null        # folder holding mimic-cxr-reports' files/ (optional)
+    views: [frontal]
+    max_studies: 30000        # seeded subsample of studies (the release has ~227k)
     benchmark: false
   # Optional extra benchmark, NOT radiology (dermoscopy photographs of skin lesions). Off by default, never in
   # the archive. To run it: simirad-prepare --only dermamnist && simirad-embed --only dermamnist && simirad-eval --extra

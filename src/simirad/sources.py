@@ -36,6 +36,7 @@ SOURCE_INFO = {
     "montgomery": ("Montgomery County Dept. of Health and Human Services TB program, Maryland", "USA"),
     "shenzhen": ("Shenzhen No.3 People's Hospital, Guangdong", "China"),
     "iu_xray": ("Indiana University hospital network, Indiana", "USA"),
+    "mimic_cxr": ("Beth Israel Deaconess Medical Center, Boston, Massachusetts", "USA"),
 }
 COLUMNS = ["path", "label", "finding_labels", "report", "source", "institution", "country", "view",
            "patient_id", "study_id", "age", "sex", "split"]
@@ -178,10 +179,89 @@ def build_nlm_tb(root: Path, which: str, seed: int = 42, query_fraction: float =
     return _frame(rows, which)
 
 
+# ---------------------------------------------------------------- MIMIC-CXR (optional; credentialed, never downloaded)
+
+MIMIC_FILES = ("mimic-cxr-2.0.0-metadata.csv", "mimic-cxr-2.0.0-chexpert.csv", "mimic-cxr-2.0.0-split.csv")
+CHEXPERT_MAP = {"Atelectasis": "atelectasis", "Cardiomegaly": "cardiomegaly", "Consolidation": "consolidation",
+                "Edema": "edema", "Pleural Effusion": "effusion", "Pneumonia": "pneumonia",
+                "Pneumothorax": "pneumothorax", "Lung Opacity": "opacity"}
+CHEXPERT_OTHER = ("Enlarged Cardiomediastinum", "Fracture", "Lung Lesion", "Pleural Other", "Support Devices")
+MIMIC_VIEWS = {"PA": "frontal", "AP": "frontal", "LATERAL": "lateral", "LL": "lateral"}
+MIMIC_SPLITS = {"train": "archive", "validate": "val", "test": "query"}
+
+
+def _read_mimic_csv(root: Path, name: str) -> pd.DataFrame:
+    for p in (root / name, root / f"{name}.gz"):
+        if p.exists():
+            return pd.read_csv(p)
+    raise FileNotFoundError(p)
+
+
+def mimic_report_sections(text: str) -> dict:
+    """FINDINGS and IMPRESSION sections of a MIMIC-CXR free-text report (either may be missing)."""
+    out = {}
+    for key, head in (("findings", "FINDINGS"), ("impression", "IMPRESSION")):
+        m = re.search(rf"(?ms)^\s*{head}\s*:\s*(.*?)(?=^\s*[A-Z][A-Z /]{{2,}}\s*:|\Z)", text)
+        if m:
+            out[key] = re.sub(r"\s+", " ", m.group(1)).strip()
+    return out
+
+
+def build_mimic_cxr(root: Path, seed: int = 42, reports_root: Path | str | None = None, views=("frontal",),
+                    max_studies: int | None = None, **_) -> pd.DataFrame:
+    """MIMIC-CXR-JPG v2.0.0 (Beth Israel Deaconess, PhysioNet credentialed access): SimiRad never downloads it. <root>
+    holds the three CSVs of the release (plain or .gz) and its files/ folder; reports (MIMIC-CXR v2.0.0's
+    mimic-cxr-reports) are read from <reports_root>/files/pXX/pSUBJECT/sSTUDY.txt when given.
+
+    Labels are the CheXpert labeler's per study: 1 -> the finding (definite), -1 -> finding_possible (uncertain),
+    0 or blank -> not named; "no finding" only when CheXpert says so, so an exam whose only positives are outside the
+    vocabulary (support devices, fracture, ...) has no vocabulary finding rather than a wrong "normal". The official
+    split is kept (train -> archive, validate -> val, test -> query); patients never span splits there."""
+    root = Path(root)
+    missing = [f for f in MIMIC_FILES if not (root / f).exists() and not (root / f"{f}.gz").exists()]
+    if missing:
+        raise FileNotFoundError(
+            f"MIMIC-CXR-JPG not found in {root} (missing {', '.join(missing)}). It needs credentialed access on "
+            "PhysioNet (training + data use agreement); download it yourself, then set cache: mimic_cxr and "
+            "enabled: true for the mimic_cxr dataset. SimiRad never downloads it.")
+    meta = _read_mimic_csv(root, MIMIC_FILES[0])
+    labels = _read_mimic_csv(root, MIMIC_FILES[1])
+    splits = _read_mimic_csv(root, MIMIC_FILES[2])
+    df = meta.merge(splits[["dicom_id", "split"]], on="dicom_id").merge(labels, on=["subject_id", "study_id"], how="left")
+    df["view"] = df["ViewPosition"].map(MIMIC_VIEWS).fillna("")
+    if views:
+        df = df[df["view"].isin(list(views))]
+    if max_studies:
+        studies = df["study_id"].drop_duplicates().sample(frac=1.0, random_state=seed)
+        df = df[df["study_id"].isin(set(studies.iloc[:max_studies]))]
+    rows = []
+    for rec in df.to_dict("records"):                    # keeps column names with spaces ("Pleural Effusion")
+        definite = {v for k, v in CHEXPERT_MAP.items() if rec.get(k) == 1.0}
+        possible = {v for k, v in CHEXPERT_MAP.items() if rec.get(k) == -1.0}
+        named = [k for k in (*CHEXPERT_MAP, *CHEXPERT_OTHER) if rec.get(k) == 1.0]
+        no_finding = rec.get("No Finding") == 1.0
+        sid, pid = int(rec["subject_id"]), int(rec["study_id"])
+        row = {"path": f"files/p{str(sid)[:2]}/p{sid}/s{pid}/{rec['dicom_id']}.jpg",
+               "label": "|".join(named) or ("No Finding" if no_finding else ""),
+               "finding_labels": "; ".join(sorted(definite)) or ("no finding" if no_finding else ""),
+               "finding_possible": "; ".join(sorted(possible - definite)), "view": rec["view"],
+               "view_position": rec.get("ViewPosition", ""), "patient_id": f"mimic{sid}", "study_id": f"s{pid}",
+               "split": MIMIC_SPLITS.get(str(rec["split"]), "archive")}
+        if reports_root:
+            rp = Path(reports_root) / "files" / f"p{str(sid)[:2]}" / f"p{sid}" / f"s{pid}.txt"
+            if rp.exists():
+                text = rp.read_text(errors="replace")
+                row["report"] = text.strip()
+                row.update(mimic_report_sections(text))
+        rows.append(row)
+    return _frame(rows, "mimic_cxr")
+
+
 BUILDERS = {"nih_cxr14": build_nih, "kermany": build_kermany,
             "montgomery": lambda root, seed=42, **kw: build_nlm_tb(root, "montgomery", seed, **kw),
-            "shenzhen": lambda root, seed=42, **kw: build_nlm_tb(root, "shenzhen", seed, **kw)}
-IMAGE_SUBDIR = {"nih_cxr14": "images", "kermany": "images", "montgomery": ".", "shenzhen": "."}
+            "shenzhen": lambda root, seed=42, **kw: build_nlm_tb(root, "shenzhen", seed, **kw),
+            "mimic_cxr": build_mimic_cxr}
+IMAGE_SUBDIR = {"nih_cxr14": "images", "kermany": "images", "montgomery": ".", "shenzhen": ".", "mimic_cxr": "."}
 
 
 def build_source_csv(name: str, root: Path, seed: int = 42, **kw) -> Path:

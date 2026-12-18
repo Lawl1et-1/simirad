@@ -60,7 +60,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(args.config)
     set_seed(cfg.seed)
     store_dir = cfg.path("store_dir")
-    roots = {k: cfg.cache_path(k) for k in ("medmnist", "iu_xray", "nih_cxr14", "kermany", "nlm_tb") if k in cfg["cache"]}
+    roots = {k: cfg.cache_path(k) for k in ("medmnist", "iu_xray", "nih_cxr14", "kermany", "nlm_tb", "mimic_cxr")
+             if k in cfg["cache"]}
     image_size = cfg["embedding"]["image_size"]
     for ds_cfg in dataset_entries(cfg, args.only):  # disabled datasets only when named with --only
         for role in ROLES:
