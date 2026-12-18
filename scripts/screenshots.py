@@ -1,11 +1,14 @@
 """Reproducible screenshots of the running SimiRad app (Playwright driving the installed Chrome; no browser download).
 
 Captures, at a desktop (1400 px) and a laptop (1100 px) viewport:
-  <tag>_main_<size>.png     the page as it opens
-  <tag>_results_<size>.png  after searching with an example query (viewport and full page)
+  <tag>_main_<size>.png              the page as it opens
+  <tag>_results_<size>[_full].png    after one search (viewport, and full page)
 
 usage:  python scripts/screenshots.py --serve --query path/to/query.png --out docs/screenshots --tag after
-        (--serve starts the app on --port for the capture and stops it afterwards; without it, --url must be running)
+        python scripts/screenshots.py --serve --text "pleural effusion" --tag text            (text only)
+        python scripts/screenshots.py --serve --query q.png --region 0.55 0.15 0.95 0.55 --tag region
+        (--serve starts the app on --port for the capture and stops it afterwards; without it, --url must be
+        running. --region takes two corners as fractions of the image width and height.)
 Only use queries whose results may be published (no Montgomery / Shenzhen images: NLM terms).
 """
 
@@ -20,8 +23,43 @@ import simirad  # noqa: F401  (routes TMP to the configured cache dir, so the br
 SIZES = {"desktop": (1400, 900), "laptop": (1100, 760)}
 
 
-def capture(url: str, query: Path, out: Path, tag: str, sources: list[str] | None = None,
-            locale: str = "fr-FR", heatmaps: bool = False) -> list[Path]:
+def _search(page, query: Path | None, text: str | None, region, heatmaps: bool, sources: list[str] | None):
+    if query is not None:
+        page.locator("input[type=file]").first.set_input_files(str(query))
+        page.wait_for_timeout(1500)
+    if region is not None:
+        page.get_by_text("Search a region only (optional)").click()
+        img = page.locator("#sr-picker img").first
+        img.wait_for(timeout=30000)
+        page.wait_for_timeout(2500)
+        box = img.bounding_box()
+        for fx, fy in ((region[0], region[1]), (region[2], region[3])):
+            page.mouse.click(box["x"] + fx * box["width"], box["y"] + fy * box["height"])
+            page.wait_for_timeout(2500)
+    if sources:
+        dropdown = page.get_by_label("Source / institution").first
+        for s in sources:
+            dropdown.click()
+            dropdown.fill(s)
+            page.keyboard.press("Enter")
+        page.keyboard.press("Escape")
+    if heatmaps:
+        page.get_by_label("Show similarity heatmaps").check()
+    if text:
+        page.get_by_label("Text query (optional): alone, or with the image").fill(text)
+        page.wait_for_timeout(500)
+    page.get_by_role("button", name="Find similar exams").first.click()
+    t0 = time.time()
+    while time.time() - t0 < 90:
+        if page.locator(".sr-card").count() or page.get_by_text("No similar exam found.").count() or \
+                page.get_by_text("Unsupported image type.").count():
+            break
+        page.wait_for_timeout(500)
+    page.wait_for_timeout(1500)
+
+
+def capture(url: str, query: Path | None, out: Path, tag: str, sources: list[str] | None = None,
+            locale: str = "fr-FR", heatmaps: bool = False, text: str | None = None, region=None) -> list[Path]:
     from playwright.sync_api import sync_playwright
 
     out.mkdir(parents=True, exist_ok=True)
@@ -35,25 +73,9 @@ def capture(url: str, query: Path, out: Path, tag: str, sources: list[str] | Non
             page.wait_for_timeout(1500)
             shots.append(out / f"{tag}_main_{size}.png")
             page.screenshot(path=str(shots[-1]))
-            page.locator("input[type=file]").first.set_input_files(str(query))
-            page.wait_for_timeout(1500)
-            if sources:  # pick sources in the multiselect (optional)
-                box = page.get_by_label("Source", exact=False).first
-                for s in sources:
-                    box.click()
-                    box.fill(s)
-                    page.keyboard.press("Enter")
-                page.keyboard.press("Escape")
-            if heatmaps:
-                page.get_by_label("Show similarity heatmaps").check()
-            page.get_by_role("button", name="Find similar exams").first.click()
-            t0 = time.time()
-            while time.time() - t0 < 60:
-                if page.locator(".sr-card").count() or page.get_by_text("No similar exam found.").count() or \
-                        page.get_by_text("Unsupported image type.").count():
-                    break
-                page.wait_for_timeout(500)
-            page.wait_for_timeout(1500)
+            _search(page, query, text, region, heatmaps, sources)
+            page.evaluate("window.scrollTo(0, 0)")
+            page.wait_for_timeout(300)
             shots.append(out / f"{tag}_results_{size}.png")
             page.screenshot(path=str(shots[-1]))
             shots.append(out / f"{tag}_results_{size}_full.png")
@@ -66,7 +88,9 @@ def capture(url: str, query: Path, out: Path, tag: str, sources: list[str] | Non
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default="http://127.0.0.1:7860")
-    ap.add_argument("--query", required=True)
+    ap.add_argument("--query", default=None)
+    ap.add_argument("--text", default=None, help="text query (alone, or with --query)")
+    ap.add_argument("--region", nargs=4, type=float, default=None, metavar=("X0", "Y0", "X1", "Y1"))
     ap.add_argument("--out", default="docs/screenshots")
     ap.add_argument("--tag", default="after")
     ap.add_argument("--sources", nargs="*", default=None)
@@ -75,6 +99,8 @@ def main() -> None:
     ap.add_argument("--heatmaps", action="store_true", help="tick 'Show similarity heatmaps' before searching")
     ap.add_argument("--port", type=int, default=7871)
     args = ap.parse_args()
+    if args.query is None and not args.text:
+        ap.error("give --query, --text or both")
     demo = None
     if args.serve:
         from simirad.app import launch, make_demo
@@ -85,8 +111,8 @@ def main() -> None:
         launch(demo, cfg, port=args.port, prevent_thread_lock=True, quiet=True)
         args.url = f"http://127.0.0.1:{args.port}"
     try:
-        for s in capture(args.url, Path(args.query), Path(args.out), args.tag, args.sources, args.locale,
-                         args.heatmaps):
+        for s in capture(args.url, Path(args.query) if args.query else None, Path(args.out), args.tag, args.sources,
+                         args.locale, args.heatmaps, args.text, args.region):
             print(s)
     finally:
         if demo is not None:
