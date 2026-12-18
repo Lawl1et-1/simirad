@@ -1,4 +1,4 @@
-# SimiRad handover (2026-12-18, second session)
+# SimiRad handover (2026-12-18, fourth session)
 
 ## Goal
 
@@ -23,6 +23,15 @@ the public dataset repo `Lawl1et-1/simirad-archive` (folder `web/`).
 | 8. Agreement | 50 random held-out queries, real page vs Python app: **50/50 same decision, same top-1, same top-5 list (order too)**, top-10 overlap 1.000, on WASM and WebGPU. | `results/web_agreement.md` |
 | 9-10. Publish | assets in `Lawl1et-1/simirad-archive` (`web/`, 1.1 GB; CORS: the Hub echoes the origin, the CDN sends `*`); site pushed; live check (`scripts/web_live_check.py --url https://lawl1et-1.github.io/simirad/demo/`): ready in ~28 s on a first visit, ~4.5 s from the browser cache, image/guard/region/text searches OK, no console or HTTP errors; project page iframe follows EN/FR and dark/light; WASM path OK. | |
 
+## Review fixes and keyword search (third and fourth sessions)
+
+| Item | Result | Report |
+|---|---|---|
+| Review fixes | Gradio button contrast 5.47:1 (`scripts/contrast.py`, 32 pairs), theme button named at phone width, French number typography (0,912; 14 579), DermaMNIST credit, guard agreement stated as 7,750/7,751, WebGPU errors fall back to WebAssembly, image-variant table published. | `results/web_variants.md` |
+| A. Keyword search | `keyword.py` + `vocab.py`: findings matched on NIH/Kermany/TB labels, IU MeSH tags and report sentences; negation, uncertainty ("possible") and history handled; synonyms EN/FR; all / any / without; "Why it matched" on every card; counts per source; with an image, matches ranked by similarity. The BiomedCLIP text search is an opt-in fallback. Report rules checked on held-out IU sentences (one annotator, not independent): round 2, 90/90 negations, 79/80 matches right. | `results/keyword_search.md` |
+| A. Browser | `docs/demo/keyword.js` + `keywords.json` (0.8 MB, built by `simirad-build-web --step keywords`): same exams, tiers and summary as the Python app on 74 queries; uploaded to the dataset repo; live check OK (pneumonia: 3,254 matches). | `results/web_keywords.md` |
+| A. Docs | README (keyword search section, old text search kept as the reason for the change), DATA.md (labels behind keyword search), project page text and screenshots. | |
+
 ## Paths and commands
 
 | What | Where / command |
@@ -46,6 +55,16 @@ the public dataset repo `Lawl1et-1/simirad-archive` (folder `web/`).
 - Heatmaps: ~100 model passes (about 50 s with WebGPU on this laptop, 1-3 min on one WASM thread). GitHub Pages cannot
   send COOP/COEP headers, so WASM runs single-threaded.
 - Never add AI/assistant attribution to commits or files; commits are authored as Lawl1et-1 (repo-local config).
+
+## Part B (finding-based retrieval): in progress
+
+Plan agreed with the user: survey chest X-ray encoders (licence and size first, everything on D:), embed the archive,
+train a multi-label finding classifier and a projection head on the archive (train) splits with validation-based
+selection (test queries untouched), report P@10 / mAP / nDCG per finding with patient-clustered bootstrap CIs, before
+and after, cross-institution, 5 random qualitative examples incl. a pneumonia query; show "predicted findings (model
+estimate, not a diagnosis)" and offer "match predicted findings" with a fallback to visual similarity; switch defaults
+only if the gain is clear and the guard still works; check ONNX size/accuracy before any browser port; MIMIC-CXR loader
+behind a config flag, nothing downloaded.
 
 ## Possible next steps (not started)
 

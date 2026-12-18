@@ -204,11 +204,13 @@
       </div>
       <div class="card">
         <h3><span class="en">Explain, zoom, describe</span><span class="fr" lang="fr">Expliquer, cibler, décrire</span></h3>
-        <p class="en">Heatmaps show which regions drove each match. Region search compares one boxed area. Text search
-          finds exams from a short English description, alone or combined with the image.</p>
+        <p class="en">Heatmaps show which regions drove each match. Region search compares one boxed area. Keyword
+          search finds the exams whose labels or reports name a finding (negations excluded), alone or ranked by
+          similarity to the image, and shows the sentence that matched.</p>
         <p class="fr" lang="fr">Les cartes de similarité montrent les zones à l'origine de chaque correspondance. La
-          recherche par région compare une zone encadrée. La recherche texte trouve des examens à partir d'une courte
-          description en anglais, seule ou combinée à l'image.</p>
+          recherche par région compare une zone encadrée. La recherche par mots-clés trouve les examens dont les
+          étiquettes ou le compte rendu nomment une anomalie (négations exclues), seule ou classée par similarité avec
+          l'image, et montre la phrase trouvée.</p>
       </div>
       <div class="card">
         <h3><span class="en">Filters, one result per patient</span><span class="fr" lang="fr">Filtres, un résultat par patient</span></h3>
@@ -238,8 +240,8 @@
         <figcaption><span class="en">Region search: one boxed area against the same area of every archived exam.</span><span class="fr" lang="fr">Recherche par région : une zone encadrée comparée à la même zone de chaque examen archivé.</span></figcaption>
       </figure>
       <figure>
-        <img src="assets/text.jpg" width="1100" height="760" loading="lazy" alt="Text search for pleural effusion, with the app's notes that text scores are not calibrated and that text search is weak.">
-        <figcaption><span class="en">Text search, with the app's own caveats above the results.</span><span class="fr" lang="fr">Recherche texte, avec les mises en garde de l'application au-dessus des résultats.</span></figcaption>
+        <img src="assets/text.jpg" width="1100" height="760" loading="lazy" alt="Keyword search for pleural effusion: the matching exams, each with the report sentence that matched, and the number of matches per source.">
+        <figcaption><span class="en">Keyword search: each result shows why it matched.</span><span class="fr" lang="fr">Recherche par mots-clés : chaque résultat montre pourquoi il correspond.</span></figcaption>
       </figure>
     </div>
   </section>
@@ -260,8 +262,8 @@
             <td><span class="en">Yes, modestly: BiomedCLIP 0.548 vs ResNet50 0.518 mean same-institution mAP, with smaller drops across hospitals.</span><span class="fr" lang="fr">Oui, modestement : BiomedCLIP 0,548 contre ResNet50 0,518 de mAP moyenne dans un même établissement, avec des pertes plus faibles d'un hôpital à l'autre.</span></td></tr>
         <tr><td><span class="en">Do the heatmaps explain the score?</span><span class="fr" lang="fr">Les cartes expliquent-elles le score ?</span></td>
             <td><span class="en">Hiding the hottest regions lowers the similarity more than hiding random ones in 96% of 160 held-out validation pairs (Grad-CAM failed the same test and is not used). The browser demo uses a coarser 5 × 5 grid to stay fast: 91%.</span><span class="fr" lang="fr">Masquer les zones les plus chaudes fait plus baisser la similarité que masquer des zones au hasard pour 96 % de 160 paires de validation mises de côté (Grad-CAM a échoué au même test et n'est pas utilisé). La démo du navigateur utilise une grille plus grossière de 5 × 5 pour rester rapide : 91 %.</span></td></tr>
-        <tr><td><span class="en">Does text search work?</span><span class="fr" lang="fr">La recherche texte fonctionne-t-elle ?</span></td>
-            <td><span class="en">Weakly: mean AP 0.23 vs 0.15 by chance within one source; best for effusion and tuberculosis, at chance for atelectasis, emphysema and nodules.</span><span class="fr" lang="fr">Faiblement : AP moyenne 0,23 contre 0,15 au hasard au sein d'une source ; meilleure pour l'épanchement pleural et la tuberculose, au niveau du hasard pour l'atélectasie, l'emphysème et les nodules.</span></td></tr>
+        <tr><td><span class="en">Does keyword search find the right exams?</span><span class="fr" lang="fr">La recherche par mots-clés trouve-t-elle les bons examens ?</span></td>
+            <td><span class="en">For reports, on held-out IU sentences: 90 of 90 negated mentions read as negated, and 79 of 80 matches name the finding as present or uncertain (one annotator, not a radiologist). Labelled sources match on their own labels, errors included. The model-based text search it replaces was weak (mean AP 0.23 vs 0.15 by chance) and is now opt-in.</span><span class="fr" lang="fr">Pour les comptes rendus, sur des phrases d'IU mises de côté : 90 mentions niées sur 90 lues comme niées, et 79 correspondances sur 80 nomment l'anomalie comme présente ou incertaine (un seul annotateur, pas radiologue). Les sources étiquetées correspondent sur leurs propres étiquettes, erreurs comprises. La recherche texte par modèle qu'elle remplace était faible (AP moyenne 0,23 contre 0,15 au hasard) et devient facultative.</span></td></tr>
         <tr><td><span class="en">Does the browser demo give the Python app's answers?</span><span class="fr" lang="fr">La démo du navigateur donne-t-elle les réponses de l'application Python ?</span></td>
             <td><span class="en">Yes: on 50 random held-out test queries, the same decision, the same top-1 and the same top-5 list in the same order for all 50, with WebAssembly and with WebGPU (query embedding cosine &ge; 0.9999999).</span><span class="fr" lang="fr">Oui : sur 50 requêtes de test tirées au hasard, la même décision, le même premier résultat et la même liste des 5 dans le même ordre pour les 50, avec WebAssembly comme avec WebGPU (cosinus des plongements &ge; 0,9999999).</span></td></tr>
         <tr><td><span class="en">MedMNIST benchmark</span><span class="fr" lang="fr">Benchmark MedMNIST</span></td>

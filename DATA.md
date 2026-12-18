@@ -32,6 +32,19 @@ outside your research group or organization: do not copy or publish their images
 them to an outside audience counts as sharing (set `enabled: false` for `montgomery` and `shenzhen` to leave
 them out).
 
+## Labels behind keyword search
+
+Keyword search (`keyword.py`) matches a finding on each source's own records, so its quality is theirs:
+
+| Source | What a finding is matched on | Quality |
+|---|---|---|
+| NIH ChestX-ray14 | the 14 labels | mined from reports by NLP (authors: over 90% precision on a hand-checked subset; later studies found more noise) |
+| Kermany | normal / bacterial / viral pneumonia | expert-graded (Kermany et al., 2018) |
+| Montgomery, Shenzhen (local app only) | normal / tuberculosis | clinical readings |
+| IU X-Ray | MeSH tags, and every report sentence read by the negation-aware rules (`vocab.py`) | MeSH coded by hand from the reports; the rules were checked on held-out sentences ([results/keyword_search.md](results/keyword_search.md)) |
+
+"Definite" means a label, a MeSH tag or a positive report sentence; "possible" an uncertain or past mention only.
+
 ## Online demo (public subset)
 
 The [browser demo](https://lawl1et-1.github.io/simirad/demo/) and its dataset repo

@@ -51,7 +51,8 @@ archive. Sizes, licences, citations, verification, splits and known biases are i
 ```
 image -> [guard: is it a chest X-ray?] -> BiomedCLIP image encoder (512-d, L2-normalized) -> FAISS cosine search
       -> [per-archive similarity threshold] -> [one result per patient] -> cards: image + report + metadata
-optional: text query (BiomedCLIP text tower, alone or with the image) | region of the query (patch features)
+optional: finding keywords (labels, MeSH tags and report sentences, negation-aware; alone or with the image)
+          | region of the query (patch features)
           | similarity heatmaps on the query and each result (occlusion)
 ```
 
@@ -64,7 +65,7 @@ optional: text query (BiomedCLIP text tower, alone or with the image) | region o
 | Diversification | at most one image per patient (or study) and no near-duplicates in the top-k |
 | Explanations | occlusion heatmaps on the query and each result, checked with a deletion test on validation images |
 | Region search | 7 x 7 grid of projected patch features per archive image (`simirad-region-index`), aligned comparison with a one-cell shift |
-| Text search | BiomedCLIP text tower; text alone or z-scored sum with the image; evaluated on validation (`simirad-text-eval`) |
+| Keyword search | the archive's own labels, MeSH tags and report sentences: negation and uncertainty handled, synonyms in English and French, several findings (all / any), the matching label or sentence shown on each card; with an image, matching exams ranked by similarity. The BiomedCLIP text tower stays as an opt-in fallback (weak) |
 | UI | Gradio in English or French (`?lang=fr`), light or dark (`?__theme=dark`): examples strip, PNG/JPG/DICOM upload, filters by source and by finding (optional, empty by default), result cards with the report first |
 | Browser demo | the same app in plain HTML/JavaScript on GitHub Pages: ONNX models run by onnxruntime-web (WebGPU or WebAssembly), public archive from a Hugging Face dataset repo ([Online demo](#online-demo-runs-in-your-browser)) |
 
@@ -100,11 +101,14 @@ optional: text query (BiomedCLIP text tower, alone or with the image) | region o
     exclude 0).
   - Over all 23 query/archive pairs, 14 improve and 4 get worse.
   - The gains are small and not universal, so the app keeps the zero-shot model.
-* **The heatmaps track the score; text search is weak.**
+* **The heatmaps track the score; keyword search finds what the reports say; model-based text search is weak.**
   - Hiding a heatmap's hottest regions lowers the similarity more than hiding random regions in 96% of 160
     held-out validation pairs (occlusion; Grad-CAM failed the same test).
-  - Text search ranks the named finding above chance within one source for 16 of 17 findings, but
-    only modestly (mean AP 0.23 vs 0.15).
+  - Keyword search reads the reports' negations correctly (90 of 90 negated mentions checked on held-out IU
+    sentences) and, with the rules fixed after a first round, 79 of 80 of its matches name the finding as present
+    or uncertain ([results/keyword_search.md](results/keyword_search.md)).
+  - The model-based text search ranks the named finding above chance within one source for 16 of 17 findings, but
+    only modestly (mean AP 0.23 vs 0.15), so it is now an opt-in fallback.
 * **BiomedCLIP degrades less across hospitals than ResNet50.** Its drop is smaller for Shenzhen -> Montgomery
   (0.037 vs 0.056),
   IU -> NIH (0.007 vs 0.027)
@@ -301,13 +305,13 @@ already shown result).
 (cosine >= 0.995): 48 of the same patient, 0 of different patients, 0 across sources.
 See [`results/robustness.md`](results/robustness.md).
 
-## Explanations, region search and text search
+## Explanations, region search and keyword search
 
 These three tools help a reader explore the archive. None of them changes the image search above or its numbers.
 
-| Similarity heatmaps | Region search | Text search |
+| Similarity heatmaps | Region search | Keyword search |
 |---|---|---|
-| ![Result cards pairing each archived exam with the query, both with heatmaps](docs/assets/heatmaps.jpg) | ![Region of the right lung outlined on the query and on each result](docs/assets/region.jpg) | ![Text search for pleural effusion with the app's caveats](docs/assets/text.jpg) |
+| ![Result cards pairing each archived exam with the query, both with heatmaps](docs/assets/heatmaps.jpg) | ![Region of the right lung outlined on the query and on each result](docs/assets/region.jpg) | ![Keyword search for pleural effusion: matching exams with the report sentence that matched, and counts per source](docs/assets/text.jpg) |
 
 ### Similarity heatmaps
 
@@ -344,14 +348,43 @@ Region scores are **not calibrated**, so no similarity threshold applies (the im
 whole query), and region search has **no quantitative evaluation**: none of the sources has region-level labels.
 Treat it as an exploratory tool.
 
-### Text search
+### Keyword search
 
-A short description ("pleural effusion") ranks archive images by BiomedCLIP's image-text similarity. A bare
+Typing a finding ("pneumonia", "épanchement", "effusion, cardiomegaly") returns the archived exams that **have** it,
+from the archive's own records rather than a model (`keyword.py`; [results/keyword_search.md](results/keyword_search.md)):
+
+* **What is searched.** NIH ChestX-ray14 labels, Kermany's normal / bacterial / viral pneumonia grades, the TB sets'
+  labels (local app only), and for IU X-Ray both the MeSH tags and every sentence of the report.
+* **Negation and uncertainty.** Report sentences are read clause by clause (`vocab.py`): "no pneumonia" and "without
+  evidence of effusion" never match; "may represent pneumonia" or "history of effusion" match as **possible** and rank
+  below **definite** matches (a label, a MeSH tag or a positive sentence).
+* **Vocabulary.** Synonyms and plurals in English and French (pneumonia / pneumonitis, effusion / pleural fluid,
+  cardiomegaly / enlarged heart, TB / tuberculosis, ...); several findings with **all** or **any**; "without ..."
+  excludes one.
+* **Shown with each result:** why it matched (the label, the MeSH tag, or the report sentence with the finding
+  highlighted), the source, and how many exams match per source. With an uploaded image, the matching exams are
+  ranked by image similarity; without one, definite matches come first, alternating between sources.
+
+How well the report rules work was checked on the held-out half of the IU studies (the rules were written on the
+other half), by reading each clause without seeing the rules' verdict, in two rounds of 150 and 120 mentions. One
+annotator, the developer, who is not a radiologist and who wrote the rules, so this check is not independent:
+
+| round | negated mentions read as negated | matches that are negated in the clause (false matches) | "possible" verdicts that are hedged |
+|---|---|---|---|
+| 1, rules as first written | 50 / 50 | 9 / 100 (all "no ..., suspicious opacity, ..." lists) | 29 / 40 |
+| 2, after fixing five patterns | 40 / 40 | 1 / 80 (a report that reads "Pleural effusions or pneumothorax.") | 40 / 40 |
+
+NIH, Kermany and TB exams match on their datasets' labels, which keyword search reproduces exactly; their errors (the
+NIH labels were mined from reports by NLP) are its errors.
+
+### Model-based text search (opt-in, weak)
+
+Ticking "Use the model-based text search instead" ranks archive images by BiomedCLIP's image-text similarity. A bare
 finding is wrapped in the fixed prompt "a chest X-ray showing ..." (chosen beforehand, not tuned). With an image,
 the two similarities are z-scored over the candidates and added ("Text weight", 0.5 by default). Text and
 combined scores are not calibrated: no similarity threshold applies to them.
 
-**It is weak, and the app says so.** On the validation splits (649 is the largest finding
+**It is weak, which is why keyword search replaced it.** On the validation splits (649 is the largest finding
 count; [results/text_search.md](results/text_search.md)), the text ranks images with the named finding above
 chance within one source for 16 of 17 findings, with a mean AP of 0.23 vs
 0.15 by chance. Within-source numbers cannot be inflated by recognising a
@@ -510,12 +543,15 @@ follows. `simirad-build-web` builds it step by step (`--step export|validate|gua
   and the whole list of 5 in 99%; on the 50 agreement queries (a lung-zone box on each), the real page gives the
   Python app's top result 50/50 and its whole list 48/50. With int8 the agreement stops at 97.7% (rounding of
   near-ties) ([results/web_regions.md](results/web_regions.md)).
+- **Keyword search** runs in the page from the evidence Python computes (`keywords.json`, 0.8 MB, loaded on the first
+  keyword search; no model): on 74 test queries (54 findings with "all" and "any", 20 with an image) the real page shows
+  the same exams, tiers and summary as the Python app ([results/web_keywords.md](results/web_keywords.md)).
 - **Heatmaps** use a 5 x 5 occlusion grid on the first 3 result cards (about 100 model passes: under a minute with
   WebGPU, one to three minutes with WebAssembly). That setting passes the held-out deletion test in 91% of 160 pairs
   ([results/explain_check_grid5.md](results/explain_check_grid5.md)).
 - **Downloads.** The first visit fetches about 204 MB (image model and archive index), which the browser keeps (Cache
-  Storage), plus ONNX Runtime from the jsDelivr CDN (15 MB for WebAssembly, 30 MB with WebGPU, before compression); the text model only when a typed text is searched (the finding quick picks need none), the region features
-  only for a region search. DICOM upload is left to the local app.
+  Storage), plus ONNX Runtime from the jsDelivr CDN (15 MB for WebAssembly, 30 MB with WebGPU, before compression); the keyword index on the first keyword search, the text model (220 MB) only if the opt-in model-based text search is
+  used, the region features only for a region search. DICOM upload is left to the local app.
 
 ## Setup
 Python **3.11**. Install a PyTorch build that matches your hardware first, then the package:
@@ -633,6 +669,8 @@ What the tests cover:
 - **Evaluation and robustness:** helpers.
 - **Explanations:** letterbox geometry, occlusion maps that point at what two images share, the deletion check.
 - **Region search:** box-to-grid mapping (also for non-square images), shifted matches, stale feature files.
+- **Keyword search:** negation, uncertainty and history cues, synonyms in both languages, all / any / without, the
+  evidence shown, ranking tiers, the per-source counts, and the JavaScript port (same results as Python).
 - **Text search:** prompts, score fusion, AP / P@10, the quality note.
 - **App:** answers, HTML escaping, report-first ordering, the English-only page, region / text / combined modes,
   heatmap cards, and the event wiring (examples load the query; the region picker takes the clicks).
@@ -658,7 +696,8 @@ src/simirad/
   robustness.py          augmented queries, same-patient flooding, near-duplicates
   explain.py             occlusion similarity heatmaps + deletion check
   region.py              region features, box-to-grid mapping, region search
-  textsearch.py          text tower, image + text fusion, validation evaluation
+  keyword.py             keyword search: evidence per finding from labels, MeSH tags and report sentences
+  textsearch.py          text tower, image + text fusion, validation evaluation (opt-in fallback)
   app.py                 Gradio UI (examples, result cards, filters, heatmaps, region and text search)
   i18n.py                every user-facing string in English and French
   deploy.py              the public archive (public sources only) shared by both online builds
@@ -687,8 +726,10 @@ results/                 all reported tables and figures
 * **Licences.** IU X-Ray (CC BY-NC-ND) and DermaMNIST (CC BY-NC) are non-commercial. The NLM TB sets must not be
   shared outside your research group or organization.
 * **Heatmaps, regions and text are exploratory.** Heatmaps explain the model's score, not the anatomy or a finding.
-  Region and text scores are not calibrated, region search has no quantitative evaluation, and text search is weak
-  for most findings.
+  Region and text scores are not calibrated, region search has no quantitative evaluation, and the opt-in model-based
+  text search is weak for most findings.
+* **Keyword search is only as good as the records.** It reproduces the datasets' labels, errors included (NIH's were
+  mined from reports by NLP), and its report rules were checked by one annotator who wrote them, not a radiologist.
 * **Anchoring risk.** Showing other patients' reports next to similar images can anchor a reader: visual similarity is
   not diagnostic similarity.
 
