@@ -150,6 +150,17 @@ embedding:
       kind: open_clip_ft
       name: hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224
       weights: data/models/biomedclip_ft_nih_cxr14_bce.pt   # selected on NIH validation mAP (see the .json logs)
+    # Chest X-ray encoders compared for finding-based retrieval (simirad-findings); optional: not part of
+    # 'simirad-embed --model all', embed them by name (simirad-embed --model raddino --only iu_xray nih_cxr14 ...)
+    raddino:                       # microsoft/rad-dino, MIT; saw every NIH ChestX-ray14 image in pretraining (no labels)
+      kind: rad_dino
+      name: microsoft/rad-dino
+      optional: true
+    xrv_chex:                      # torchxrayvision DenseNet121 trained on CheXpert only (Apache-2.0), 224 px
+      kind: xrv
+      weights: densenet121-res224-chex
+      cache_dir: D:/cache/torchxrayvision
+      optional: true
 
 index:
   type: flat                # flat (exact, IndexFlatIP) | hnsw (approximate)

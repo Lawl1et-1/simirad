@@ -124,6 +124,90 @@ class ResNet50Encoder(Encoder):
         return self.net(x)
 
 
+RAD_DINO_SIZE, RAD_DINO_MEAN, RAD_DINO_STD = 518, 0.5307, 0.2583   # microsoft/rad-dino preprocessor_config.json
+
+
+def rad_dino_tensor(img: Image.Image) -> torch.Tensor:
+    """RAD-DINO input: letterboxed to 518 px (the model's input size; its own processor centre-crops, which would cut
+    anatomy off non-square films) and normalized with the model's mean and std."""
+    from .data import letterbox
+
+    x = torch.from_numpy(np.asarray(letterbox(img.convert("RGB"), RAD_DINO_SIZE), dtype=np.float32) / 255.0)
+    return ((x - RAD_DINO_MEAN) / RAD_DINO_STD).permute(2, 0, 1).contiguous()
+
+
+def xrv_tensor(img: Image.Image) -> torch.Tensor:
+    """torchxrayvision input: one channel, 224 px (the letterboxed square, as for BiomedCLIP), scaled to [-1024, 1024]."""
+    from .data import letterbox
+
+    g = np.asarray(letterbox(img.convert("RGB"), 224).convert("L"), dtype=np.float32)
+    return torch.from_numpy((g / 255.0 * 2.0 - 1.0) * 1024.0)[None]
+
+
+class _OriginalFiles(torch.utils.data.Dataset):
+    """The original image files of a prepared store (full resolution), for encoders that work above 224 px.
+    Falls back to the store's 224 px square when an original is missing."""
+
+    def __init__(self, ds: StoreDataset, transform):
+        self.ds, self.transform = ds, transform
+        self.paths = [str(p) if isinstance(p, str) else "" for p in ds.meta.get("image_path", [""] * len(ds))]
+
+    def __len__(self) -> int:
+        return len(self.ds)
+
+    def __getitem__(self, i: int) -> torch.Tensor:
+        from .data import load_image_file
+
+        p = self.paths[i]
+        img = load_image_file(p)[0] if p and Path(p).exists() else Image.fromarray(self.ds.get_array(i))
+        return self.transform(img)
+
+
+class RadDinoEncoder(Encoder):
+    """RAD-DINO (microsoft/rad-dino, MIT licence): a DINOv2 ViT-B/14 trained self-supervised on 882,775 chest X-rays
+    (MIMIC-CXR, CheXpert, NIH ChestX-ray14, PadChest, BRAX). Embedding: the CLS token after the final LayerNorm
+    (768-d) of the original image letterboxed to 518 px."""
+
+    name = "raddino"
+
+    def __init__(self, repo: str = "microsoft/rad-dino", device: str = "cpu", fp16: bool = False):
+        super().__init__(device, fp16)
+        from transformers import AutoModel
+
+        self.model = AutoModel.from_pretrained(repo).eval().to(device)
+        self.dim = int(self.model.config.hidden_size)
+        self.preprocess = rad_dino_tensor
+
+    def _forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.model(pixel_values=x).pooler_output
+
+    def encode_dataset(self, ds: ImageDataset, batch_size: int = 16, desc: str = "") -> np.ndarray:
+        src = _OriginalFiles(ds, rad_dino_tensor) if isinstance(ds, StoreDataset) else _PreprocessView(ds, self.preprocess)
+        loader = torch.utils.data.DataLoader(src, batch_size=min(batch_size, 16), shuffle=False, num_workers=4,
+                                             pin_memory=self.device == "cuda", persistent_workers=False)
+        chunks = [self._encode_tensor(b) for b in tqdm(loader, desc=desc or self.name)]
+        return np.concatenate(chunks) if chunks else np.zeros((0, self.dim), np.float32)
+
+
+class XRVEncoder(Encoder):
+    """torchxrayvision DenseNet121 (Apache-2.0) trained with labels on one dataset only (CheXpert by default, which
+    shares no image with SimiRad's sources): the pooled 1024-d features of the 224 px letterboxed square."""
+
+    name = "xrv"
+
+    def __init__(self, weights: str = "densenet121-res224-chex", cache_dir: str | None = None, device: str = "cpu",
+                 fp16: bool = False):
+        super().__init__(device, fp16)
+        import torchxrayvision as xrv
+
+        self.net = xrv.models.DenseNet(weights=weights, cache_dir=cache_dir).eval().to(device)
+        self.dim = 1024
+        self.preprocess = xrv_tensor
+
+    def _forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net.features2(x)
+
+
 class ToyEncoder(Encoder):
     """Tiny deterministic encoder (downsampled pixels). Used by tests; no downloads."""
 
@@ -148,6 +232,12 @@ def get_encoder(model_key: str, cfg: Config, device: str | None = None) -> Encod
         return BiomedCLIPEncoder(spec["name"], device=device, fp16=emb.get("fp16", False))
     if spec["kind"] == "torchvision_resnet50":
         return ResNet50Encoder(device=device, fp16=emb.get("fp16", False))
+    if spec["kind"] == "rad_dino":
+        return RadDinoEncoder(spec.get("name", "microsoft/rad-dino"), device=device)
+    if spec["kind"] == "xrv":
+        cache = spec.get("cache_dir")
+        return XRVEncoder(spec.get("weights", "densenet121-res224-chex"),
+                          str(cfg.root / cache) if cache and not Path(cache).is_absolute() else cache, device=device)
     if spec["kind"] == "open_clip_ft":  # BiomedCLIP + weights from simirad-finetune
         weights = finetuned_weights(cfg, model_key)
         if not weights.exists():
@@ -186,7 +276,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = load_config(args.config)
     set_seed(cfg.seed)
     store_dir = cfg.path("store_dir")
-    keys = list(cfg["embedding"]["models"]) if args.model == "all" else [args.model]
+    models = cfg["embedding"]["models"]
+    keys = [k for k, s in models.items() if not s.get("optional")] if args.model == "all" else [args.model]
     for key in keys:
         spec = cfg["embedding"]["models"][key]
         if spec["kind"] == "open_clip_ft" and not finetuned_weights(cfg, key).exists():
