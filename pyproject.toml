@@ -42,6 +42,7 @@ simirad-crosseval = "simirad.crosseval:main"
 simirad-finetune = "simirad.finetune:main"
 simirad-robustness = "simirad.robustness:main"
 simirad-explain-check = "simirad.explain:main"
+simirad-region-index = "simirad.region:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
