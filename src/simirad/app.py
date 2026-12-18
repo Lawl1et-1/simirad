@@ -11,6 +11,7 @@ import argparse
 import base64
 import io
 import os
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
@@ -25,6 +26,8 @@ from PIL import Image
 from .config import Config, load_config, set_seed
 from .data import StoreDataset, letterbox, load_image_file, store_paths
 from .embed import Encoder, get_encoder
+from .explain import NOTE as HEATMAP_NOTE
+from .explain import SimilarityExplainer, overlay
 from .guard import GUARD_FILE, Guard, Outcome, guarded_search
 from .index import SimiIndex, index_dir
 
@@ -117,6 +120,10 @@ CSS = """
   border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg); background: var(--background-fill-primary); }
 .sr-media { flex: none; width: 240px; max-width: 38%; display: flex; flex-direction: column; gap: 6px; }
 .sr-media img { width: 100%; height: auto; border-radius: var(--radius-md); background: #000; display: block; }
+.sr-media.sr-heat { width: 400px; max-width: 52%; }
+.sr-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sr-pair figure { margin: 0; }
+.sr-pair figcaption { font-size: .75rem; color: var(--sr-muted); margin: 0 0 2px; }
 .sr-body { flex: 1; min-width: 0; line-height: 1.45; }
 .sr-head { font-weight: 600; }
 .sr-meta, .sr-labels { font-size: .85rem; color: var(--sr-muted); margin-top: 3px; }
@@ -127,6 +134,7 @@ CSS = """
 .sr-pill { display: inline-block; padding: 0 8px; margin-right: 6px; border-radius: 999px; font-size: .8rem;
   border: 1px solid var(--border-color-primary); color: var(--body-text-color); }
 :focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.info-text { color: var(--sr-muted) !important; }   /* Gradio's default info grey is ~1.9:1 on white */
 """
 
 
@@ -178,14 +186,18 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: lis
             labels += f"Findings: {escape(_text(r, 'finding_labels'))}"
         if _text(r, "mesh"):
             labels += f" &middot; MeSH: {escape(_text(r, 'mesh'))}"
+        media_class = "sr-media"
         media = f"<img src='{image_data_uri(img)}' alt='{escape(_alt(r), quote=True)}'>"
         if overlays and overlays[i] is not None:
             res_heat, q_heat = overlays[i]
-            media = (f"<img src='{image_data_uri(res_heat)}' alt='{escape(_alt(r), quote=True)}, with similarity heatmap'>"
-                     f"<img src='{image_data_uri(q_heat)}' alt='Query image with similarity heatmap for match "
-                     f"{int(r['rank'])}'><div class='sr-meta'>Top: this exam. Bottom: your query. Highlighted: regions "
-                     "that drove the model's similarity (an explanation of the model, not a finding).</div>")
-        cards.append(f"<article class='sr-card' aria-label='Result {int(r['rank'])}'><div class='sr-media'>{media}</div>"
+            media_class = "sr-media sr-heat"
+            media = (f"<div class='sr-pair'><figure><figcaption>This exam</figcaption><img src='{image_data_uri(res_heat)}' "
+                     f"alt='{escape(_alt(r), quote=True)}, with similarity heatmap'></figure>"
+                     f"<figure><figcaption>Your query</figcaption><img src='{image_data_uri(q_heat)}' alt='Query image "
+                     f"with similarity heatmap for match {int(r['rank'])}'></figure></div>"
+                     "<div class='sr-meta'>Warm colours: hiding that region lowers the similarity most. This explains "
+                     "the model, not a finding.</div>")
+        cards.append(f"<article class='sr-card' aria-label='Result {int(r['rank'])}'><div class='{media_class}'>{media}</div>"
                      f"<div class='sr-body'><div class='sr-head'>{head}</div>"
                      f"<div class='sr-meta'>{escape(' · '.join(meta_bits))}</div>{report}"
                      f"<div class='sr-labels'>{labels}</div></div></article>")
@@ -200,6 +212,7 @@ class SimiRadService:
         self.store_dir = cfg.path("store_dir")
         self.image_size = cfg["embedding"]["image_size"]
         self._stores: dict[str, np.ndarray] = {}
+        self.explainer = SimilarityExplainer(encoder)
         meta = index.meta
         self.datasets = sorted(meta["dataset"].unique())
         self.label_counts = meta.groupby(["dataset", "label"]).size().rename("n").reset_index()
@@ -218,6 +231,24 @@ class SimiRadService:
             img.thumbnail((DISPLAY_SIZE, DISPLAY_SIZE), Image.BICUBIC)
             return img
         return Image.fromarray(self.store_image(row["store"], int(row["store_row"])))
+
+    def embedded_image(self, row, shown: Image.Image) -> Image.Image:
+        """The letterboxed square that was embedded for an archive row (the store), else the shown image."""
+        if _text(row, "store") and str(row.get("store_row", "")) != "":
+            return Image.fromarray(self.store_image(row["store"], int(row["store_row"])))
+        return letterbox(shown, self.image_size)
+
+    def overlays(self, view: "ResultView") -> list[tuple[Image.Image, Image.Image]]:
+        """(result with heatmap, query with heatmap) per card; computed once per search, then cached."""
+        if view.overlays is None:
+            rows = [r for _, r in view.results.iterrows()]
+            squares = [self.embedded_image(r, img) for r, img in zip(rows, view.images)]
+            q_maps, r_maps, _ = self.explainer.explain(letterbox(view.query, self.image_size), squares)
+            shown_query = view.query.convert("RGB").copy()
+            shown_query.thumbnail((DISPLAY_SIZE, DISPLAY_SIZE), Image.BICUBIC)
+            view.overlays = [(overlay(img, r_maps[i], self.image_size), overlay(shown_query, q_maps[i], self.image_size))
+                             for i, img in enumerate(view.images)]
+        return view.overlays
 
     def source_choices(self) -> list[tuple[str, str]]:
         meta = self.index.meta
@@ -308,13 +339,23 @@ def reports_first_order(res: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
     return res.iloc[order], bool((order != np.arange(len(res))).any())
 
 
-def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None,
-            diversified: bool = True, reports_first: bool = True):
-    """(summary markdown, cards html, gallery items, metadata table) for one query. With `reports_first`, exams
-    that have a report are listed before those without one; each keeps its similarity rank (#n)."""
+@dataclass
+class ResultView:
+    """One search: what the results panel shows, kept so the heatmap toggle can redraw without searching."""
+    summary: str
+    results: pd.DataFrame
+    images: list
+    query: Image.Image | None
+    overlays: list | None = None
+
+
+def search_view(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None,
+                diversified: bool = True, reports_first: bool = True) -> ResultView:
+    """Run one search. With `reports_first`, exams that have a report are listed before those without one;
+    each keeps its similarity rank (#n)."""
     out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified)
     if out.status != "ok":
-        return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)  # guard refusal or no match: no cards
+        return ResultView(out.message, pd.DataFrame(columns=TABLE_COLUMNS), [], query)  # refusal or no match
     res, reordered = reports_first_order(out.results) if reports_first else (out.results, False)
     images = [service.display_image(r) for _, r in res.iterrows()]
     dist = res["label"].value_counts()
@@ -325,9 +366,25 @@ def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, 
         text += "  \nExams with a report are listed first; #n is the similarity rank."
     if out.message:
         text += f"  \n_{out.message}_"
-    gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(images, res.iterrows())]
+    return ResultView(text, res, images, query)
+
+
+def view_outputs(service: SimiRadService, view: ResultView, heatmaps: bool = False):
+    """(summary markdown, cards html, gallery items, metadata table) for a search."""
+    res = view.results
+    if res.empty:
+        return view.summary, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
+    cards = render_cards(res, view.images, service.overlays(view) if heatmaps else None)
+    gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(view.images, res.iterrows())]
     tab = res.assign(score=res["score"].astype("float64").round(4)).reindex(columns=TABLE_COLUMNS, fill_value="")
-    return text, render_cards(res, images), gallery_items, tab
+    return view.summary, cards, gallery_items, tab
+
+
+def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None,
+            diversified: bool = True, reports_first: bool = True, heatmaps: bool = False):
+    """(summary markdown, cards html, gallery items, metadata table) for one query."""
+    view = search_view(service, query, k, datasets, labels, findings, diversified, reports_first)
+    return view_outputs(service, view, heatmaps)
 
 
 def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[str, str]] | None = None,
@@ -360,6 +417,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
                                                         "patient already shown are left out)")
                 reports_first = gr.Checkbox(value=True, label="Exams with a report first (each keeps its similarity "
                                                               "rank)")
+                heat = gr.Checkbox(value=False, label="Show similarity heatmaps", info=HEATMAP_NOTE)
                 with gr.Accordion("Use a DICOM file instead (anonymized on read)", open=False):
                     dicom = gr.File(label="DICOM file", file_types=[".dcm", ".dicom"], type="filepath")
             with gr.Column(scale=6, min_width=480):
@@ -370,6 +428,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
                                          show_label=False)
                 with gr.Accordion("Metadata table", open=False, visible=False) as table_box:
                     table = gr.Dataframe(headers=TABLE_COLUMNS, interactive=False, wrap=True)
+        view_state = gr.State(None)
         with gr.Accordion("About this archive", open=False):
             gr.Markdown(service.describe())
         gr.HTML(f"<footer>{DISCLAIMER.replace('**', '<strong>', 1).replace('**', '</strong>', 1)}</footer>",
@@ -381,20 +440,27 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
         def on_example(evt: gr.SelectData):
             return Image.open(examples[evt.index][0]), None
 
-        def on_search(img, dcm, ds, lb, topk, div, first):
+        def on_search(img, dcm, ds, lb, topk, div, first, show_heat):
             query = _read_query(img, dcm)
             if query is None:
                 raise gr.Error("Upload a query image or a DICOM file first.")
             topk = int(min(20, max(1, topk or 5)))
-            text, html, items, tab = respond(service, query, topk, ds, None, lb, div, first)
+            view = search_view(service, query, topk, ds, None, lb, div, first)
+            text, html, items, tab = view_outputs(service, view, show_heat)
             shown = bool(html)
-            return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown)
+            return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown), view
+
+        def on_heat(view, show_heat):
+            if view is None or view.results.empty:
+                return gr.HTML()
+            return view_outputs(service, view, show_heat)[1]
 
         if examples:
             picker.select(on_example, None, [image, dicom])
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
-        btn.click(on_search, inputs=[image, dicom, datasets, labels, k, diverse, reports_first],
-                  outputs=[summary, cards, gallery, table, viewer, table_box])
+        btn.click(on_search, inputs=[image, dicom, datasets, labels, k, diverse, reports_first, heat],
+                  outputs=[summary, cards, gallery, table, viewer, table_box, view_state])
+        heat.change(on_heat, inputs=[view_state, heat], outputs=cards)
     return demo
 
 

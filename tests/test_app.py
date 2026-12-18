@@ -67,6 +67,10 @@ def test_respond_answers_refuses_and_reports(tmp_path):
     summary, cards, gallery, table = respond(service, query, 5, ["iu_xray"], [])
     assert summary.startswith("**Top-") and "Clear lungs." in cards and len(gallery) == len(table) >= 1
 
+    summary, cards, gallery, table = respond(service, query, 3, ["iu_xray"], [], heatmaps=True)
+    assert cards.count("with similarity heatmap") == 2 * len(table) == 6  # each card: exam + query, with heatmaps
+    assert "not a finding" in cards and cards.count("<img") == 2 * len(table)
+
     noise = Image.fromarray(np.random.default_rng(5).integers(0, 256, (32, 32), dtype=np.uint8))
     summary, cards, gallery, table = respond(service, noise, 16, ["iu_xray"], [])
     assert "Unsupported image type" in summary and cards == "" and gallery == [] and table.empty
