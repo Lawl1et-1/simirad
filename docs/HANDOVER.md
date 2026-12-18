@@ -1,4 +1,4 @@
-# SimiRad handover (2026-12-18, fourth session)
+# SimiRad handover (2026-12-18, fourth session, Part B)
 
 ## Goal
 
@@ -43,6 +43,8 @@ the public dataset repo `Lawl1et-1/simirad-archive` (folder `web/`).
 | Agreement | `src/simirad/webtest.py: run_agreement`, report `scripts/web_agreement_report.py` |
 | Local demo | serve `docs/` and the assets folder (see `webtest.StaticServer`), open `/demo/?assets=/assets/` |
 | Screenshots | `python scripts/web_screenshots.py` |
+| Extra encoders (Part B) | `simirad-embed --model raddino` / `--model xrv_chex` `--only iu_xray nih_cxr14 kermany montgomery shenzhen` (optional models: `--model all` skips them); RAD-DINO ~2.4 s per batch of 16 on the GTX 1660 Ti, ~45 min for the five sources |
+| Finding evaluation | `simirad-findings` (`--encoders biomedclip raddino xrv_chex`) -> `results/findings.md`, `results/findings_examples.png`, heads in `data/models/findings/` (the app loads `biomedclip_classifier.pt` + `biomedclip.json`); `simirad-findings --costs` -> `results/findings_costs.md` |
 | Hugging Face login | `D:\cache\huggingface\token` (OAuth, write access, expires 2027-01-17) |
 
 ## Known problems / notes
@@ -56,15 +58,18 @@ the public dataset repo `Lawl1et-1/simirad-archive` (folder `web/`).
   send COOP/COEP headers, so WASM runs single-threaded.
 - Never add AI/assistant attribution to commits or files; commits are authored as Lawl1et-1 (repo-local config).
 
-## Part B (finding-based retrieval): in progress
+## Part B (finding-based retrieval, fourth session)
 
-Plan agreed with the user: survey chest X-ray encoders (licence and size first, everything on D:), embed the archive,
-train a multi-label finding classifier and a projection head on the archive (train) splits with validation-based
-selection (test queries untouched), report P@10 / mAP / nDCG per finding with patient-clustered bootstrap CIs, before
-and after, cross-institution, 5 random qualitative examples incl. a pneumonia query; show "predicted findings (model
-estimate, not a diagnosis)" and offer "match predicted findings" with a fallback to visual similarity; switch defaults
-only if the gain is clear and the guard still works; check ONNX size/accuracy before any browser port; MIMIC-CXR loader
-behind a config flag, nothing downloaded.
+| Item | Result | Report |
+|---|---|---|
+| Encoders | RAD-DINO (MIT, 86.6M params, 518 px; saw **all NIH images used here** in self-supervised pretraining, none of IU/Kermany/TB) and torchxrayvision `densenet121-res224-chex` (Apache-2.0, CheXpert only). Rejected: `StanfordAIMI/dinov2-base-xray-224` (undocumented data), XraySigLIP (2.6 GB, non-commercial), CXR Foundation (gated, TF). | DATA.md "Models and the images they were trained on" |
+| Heads | per encoder: classifier (18 findings, masked loss, unweighted so probabilities are calibrated) + projection (256-unit hidden layer), selected on validation; test queries scored once. Confident = p >= 0.5 and above a per-finding threshold for a validation precision target (0.9 chosen); "no finding" never matched with a finding. | `results/findings.md` |
+| Result | micro P@10 on 2,079 test queries: app 0.440; **projected RAD-DINO 0.502 (+0.063 [+0.050, +0.076])**, also on sources it never saw (IU +0.061, Kermany +0.080, TB +0.199; NIH +0.039); app's option "match" (BiomedCLIP classifier) +0.010 (TB +0.14, pneumonia +0.04, little elsewhere). No clear gain for emphysema, hernia, mass, nodule, pleural thickening, opacity, granuloma. | `results/findings.md`, `results/findings_examples.png` |
+| Decision rule | written before the final run: default changes if the validation-recommended mode gains >= 0.02 micro P@10 at the lower CI end, guard unchanged. Projected RAD-DINO passes. **Not switched yet: the user decides** (RAD-DINO per query, BiomedCLIP guard in front; browser demo would differ until ported). | |
+| App | estimate line ("model estimate, not a diagnosis", top 3, confident in bold, never "1.00"), option "Match the predicted findings" (off by default) = keyword search with the confident findings + image ranking; fallback to visual similarity, said so; refused images get the refusal only; classifier loaded only for its own encoder (`data/models/findings/biomedclip_*`); hosted bundles only use one shipped in `findings/`. Not in the browser demo. | `app.py: attach_findings, run_predicted, predicted_line` |
+| Costs | see `results/findings_costs.md` (`simirad-findings --costs`) | `results/findings_costs.md` |
+| MIMIC-CXR | `sources.build_mimic_cxr` behind `datasets.mimic_cxr.enabled: false`; nothing downloaded; never public. Tests use a synthetic release. | DATA.md |
+| Development note | earlier versions were scored on the test queries before four changes (blend/soft modes, calibrated classifier, match = app order, 0.5 floor); listed in the report. | |
 
 ## Possible next steps (not started)
 
