@@ -88,11 +88,15 @@
         <label class="label" for="sr-text" data-t="text_label"></label>
         <input type="text" id="sr-text" autocomplete="off" spellcheck="false" aria-describedby="sr-text-info">
         <div class="chips" id="sr-chips" role="group" data-t-aria="web_quick_aria"></div>
-        <p class="info" id="sr-text-info"></p>
-        <div class="weight" id="sr-weight-row" hidden>
-          <label for="sr-weight" data-t="text_weight"></label>
-          <input type="range" id="sr-weight" min="0" max="1" step="0.1" value="0.5">
-          <output id="sr-weight-out" for="sr-weight">0.5</output>
+        <p class="info" id="sr-text-info" data-t="text_info"></p>
+        <div class="kw-options" id="sr-kw-options" hidden>
+          <fieldset id="sr-kw-mode">
+            <legend data-t="kw_mode_label"></legend>
+            <label><input type="radio" name="sr-kw-mode" value="all" checked> <span data-t="kw_all"></span></label>
+            <label><input type="radio" name="sr-kw-mode" value="any"> <span data-t="kw_any"></span></label>
+          </fieldset>
+          <label class="check"><input type="checkbox" id="sr-use-model" aria-describedby="sr-model-info"> <span data-t="kw_model_label"></span></label>
+          <p class="info" id="sr-model-info"></p>
         </div>
       </div>
 

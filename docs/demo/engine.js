@@ -166,7 +166,7 @@ function ranked(scores, ids) {
 // ---------------------------------------------------------------------------------------------------------- guard
 
 // guard.diversify: best result per patient (else study, else image), no near-duplicates (cosine >= 0.995).
-function diversify(archive, rows, k, dup = 0.995) {
+export function diversify(archive, rows, k, dup = 0.995) {
   const kept = [], seen = new Set(), vecs = [];
   for (const r of rows) {
     const i = r.id;
@@ -199,7 +199,7 @@ function simThreshold(guard, ds) {
   return ds in t ? t[ds] : Math.max(...Object.values(t));
 }
 
-function typeRefusal(archive, q, scoresAll) {
+export function typeRefusal(archive, q, scoresAll) {
   const g = archive.manifest.guard;
   const ts = typeScore(archive, scoresAll, g.k);
   if (ts >= g.type_threshold) return { ts, refusal: null };
@@ -241,7 +241,7 @@ function leftOutMessage(m, n, continued) {
   return [[m === 1 ? "left_out_one" : "left_out_many", { m, n }], [continued ? "continues" : "@period", {}]];
 }
 
-function rankRows(rows) {
+export function rankRows(rows) {
   return rows.map((r, j) => ({ ...r, rank: j + 1 }));
 }
 

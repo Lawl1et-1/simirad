@@ -3,9 +3,11 @@
 import io
 import json
 import re
+import shutil
 import urllib.request
 
 import numpy as np
+import pandas as pd
 import pytest
 from PIL import Image
 
@@ -99,3 +101,36 @@ def test_demo_modules_exist(name):
 
     src = (DOCS / "demo" / name).read_text(encoding="utf-8")
     assert "eval(" not in src and "innerHTML = location" not in src
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is not installed")
+def test_browser_keyword_search_matches_python():
+    """docs/demo/keyword.js (run in Node) finds, ranks and counts exactly what keyword.py does."""
+    from simirad.web import keyword_cases, keyword_data, keyword_parity
+
+    rows = [  # dataset, label, mesh, findings, impression, view
+        ("iu_xray", "x", "Pleural Effusion/right", "Small right pleural effusion.", "Mild cardiomegaly.", "frontal"),
+        ("iu_xray", "x", "normal", "No effusion. No pneumonia.", "Normal chest.", "lateral"),
+        ("iu_xray", "x", "Opacity/lung", "Blunting which could represent a small effusion.", "", "frontal"),
+        ("iu_xray", "x", "Cardiomegaly/borderline", "😀 Heart size borderline enlarged. Pneumonia is likely.", "", "frontal"),
+        ("nih_cxr14", "Effusion|Cardiomegaly", "", "", "", "frontal"),
+        ("nih_cxr14", "Effusion|Pneumothorax", "", "", "", "frontal"),
+        ("nih_cxr14", "No Finding", "", "", "", "frontal"),
+        ("kermany", "viral pneumonia", "", "", "", ""),
+        ("kermany", "bacterial pneumonia", "", "", "", ""),
+        ("kermany", "normal", "", "", "", ""),
+    ]
+    meta = pd.DataFrame([{"dataset": d, "label": lab, "mesh": m, "findings": f, "impression": i, "indication": "",
+                          "report": "", "view": v} for d, lab, m, f, i, v in rows])
+    data = keyword_data(meta)
+    rng = np.random.default_rng(0)
+    emb = rng.normal(size=(len(meta), 8)).astype(np.float32)
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True)
+    assert keyword_parity(data, meta, keyword_cases(meta, emb, n_image=4)) == []
+    # report offsets count UTF-16 units, as JavaScript slices the text it receives
+    [(row, [item])] = [r for r in data["evidence"]["pneumonia"] if r[0] == 3]
+    kind, status, fld, a, b, s, e = item
+    units = meta.loc[3, data["fields"][fld]].encode("utf-16-le")
+    clause = units[2 * a:2 * b].decode("utf-16-le")
+    assert (kind, status, clause) == (2, 1, "Pneumonia is likely")
+    assert clause.encode("utf-16-le")[2 * s:2 * e].decode("utf-16-le") == "Pneumonia"

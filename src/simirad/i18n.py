@@ -60,8 +60,6 @@ STRINGS: dict[str, dict[str, str]] = {
     "kw_any": {"en": "any of them", "fr": "au moins une"},
     "kw_model_label": {"en": "Use the model-based text search instead (experimental, weak)",
                        "fr": "Utiliser plutôt la recherche texte par modèle (expérimentale, faible)"},
-    "text_weight": {"en": "Text weight when combined with an image (0 = image only, 1 = text only)",
-                    "fr": "Poids du texte combiné à une image (0 = image seule, 1 = texte seul)"},
     "region_accordion": {"en": "Search a region only (optional)",
                          "fr": "Rechercher une région seulement (facultatif)"},
     "region_picker": {"en": "Click two opposite corners of the region on this copy of the query",

@@ -442,6 +442,7 @@ WEB_STRINGS = {
     "web_what_model": {"en": "the image model", "fr": "le modèle d'image"},
     "web_what_index": {"en": "the archive index", "fr": "l'index de l'archive"},
     "web_what_text": {"en": "the text model", "fr": "le modèle de texte"},
+    "web_what_keywords": {"en": "the keyword index", "fr": "l'index des mots-clés"},
     "web_what_regions": {"en": "the region features", "fr": "les caractéristiques de région"},
     "web_starting": {"en": "Starting the model…", "fr": "Démarrage du modèle…"},
     "web_ready": {"en": "Ready: everything runs in your browser ({backend}).",
@@ -464,12 +465,10 @@ WEB_STRINGS = {
     "web_drop": {"en": "Drop a chest X-ray here, paste it (Ctrl+V), or", "fr": "Déposez une radiographie thoracique ici, collez-la (Ctrl+V), ou"},
     "web_choose": {"en": "choose a file", "fr": "choisissez un fichier"},
     "web_remove": {"en": "Remove the image", "fr": "Retirer l'image"},
-    "web_quick": {"en": "Quick picks (no download needed):", "fr": "Choix rapides (sans téléchargement) :"},
+    "web_quick": {"en": "Quick picks:", "fr": "Choix rapides :"},
     "web_text_model": {
-        "en": "Typed text needs the text model ({mb} MB, downloaded once, the first time you search with text). "
-              "The quick picks do not.",
-        "fr": "Le texte saisi nécessite le modèle de texte ({mb} Mo, téléchargé une fois, à la première recherche "
-              "avec du texte). Les choix rapides n'en ont pas besoin."},
+        "en": "It downloads the text model ({mb} MB) once, the first time you use it.",
+        "fr": "Elle télécharge le modèle de texte ({mb} Mo) une fois, à la première utilisation."},
     "web_heat_time": {
         "en": " In your browser they are computed for the first {n} cards only: about {passes} model passes, roughly "
               "{s} s on this device.",
@@ -788,6 +787,133 @@ def add_regions(cfg, out: Path, basis: np.ndarray, dims: int, storage: str = "in
     return manifest["regions"]
 
 
+_KW_KIND = {"label": 0, "mesh": 1, "report": 2}
+_KW_STATUS = {"positive": 0, "uncertain": 1, "historical": 2}
+_KW_FIELD = {"findings": 0, "impression": 1, "report": 2}
+
+
+def _u16(text: str) -> int:
+    """Length in UTF-16 code units (how JavaScript strings count)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def keyword_data(meta: pd.DataFrame) -> dict:
+    """What the browser's keyword search (docs/demo/keyword.js) needs: the query vocabulary of keyword.py and, per
+    finding, the evidence of every archive image, computed by the Python app's own code (keyword.KeywordIndex) so
+    that both find exactly the same exams. An evidence item is [kind, status, detail] for a label or MeSH tag, and
+    [2, status, field, clause start, clause end, mention start, mention end] for a report sentence: offsets into the
+    field's text as reports/NN.json holds it (clause) and into the clause (mention), in UTF-16 code units."""
+    from . import keyword as K
+
+    meta = meta.reset_index(drop=True)
+    kw = K.KeywordIndex(meta)
+    evidence = {}
+    for c in K.CONCEPTS:
+        rows = []
+        for row, evs in sorted(kw.evidence(c).items()):
+            texts = dict(K.report_fields(meta.iloc[row].to_dict())) if any(e.kind == "report" for e in evs) else {}
+            enc = []
+            for e in evs:
+                if e.kind != "report":
+                    enc.append([_KW_KIND[e.kind], _KW_STATUS[e.status], e.detail])
+                    continue
+                text, (a, b), (ms, me) = texts[e.field], e.offsets, e.span
+                assert text[a:b] == e.detail, (row, e)
+                a16 = _u16(text[:a])
+                enc.append([2, _KW_STATUS[e.status], _KW_FIELD[e.field], a16, a16 + _u16(e.detail),
+                            _u16(e.detail[:ms]), _u16(e.detail[:me])])
+            rows.append([int(row), enc])
+        evidence[c] = rows
+    return {
+        "concepts": K.CONCEPTS, "forms": [[" ".join(f), c] for f, c in K.form_table()],
+        "neg": K.NEG_WORDS, "end": K.SCOPE_END_WORDS, "any": K.ANY_WORDS, "all": K.ALL_WORDS, "stop": K.STOP_WORDS,
+        "report_datasets": sorted(kw.report_datasets), "fields": list(_KW_FIELD), "evidence": evidence,
+    }
+
+
+def keyword_assets(cfg, out: Path) -> dict:
+    """Write keywords.json for the public archive and record it in manifest.json."""
+    from .index import SimiIndex
+
+    meta = SimiIndex.load(Path(cfg["web"]["bundle_dir"]) / "index").meta
+    data = keyword_data(meta)
+    (out / "keywords.json").write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    manifest["files"] = file_table(out)
+    manifest["keywords"] = {"file": "keywords.json", "version": manifest["files"]["keywords.json"]["sha256"][:12]}
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+    return manifest["keywords"]
+
+
+def _js_query(q) -> dict:
+    return {"text": q.text, "include": q.include, "exclude": q.exclude, "mode": q.mode, "unused": q.unused}
+
+
+def keyword_parity(data: dict, meta: pd.DataFrame, cases: list[dict]) -> list[str]:
+    """Run the browser's keyword.js in Node on `cases` ({"text", "mode", optional "mask" and "similarity"}) and
+    compare every parsed query, ranked match, tier, count and evidence kind with keyword.py. Returns the
+    differences (empty when both agree)."""
+    import subprocess
+    import tempfile
+
+    from . import keyword as K
+
+    node = shutil.which("node")
+    if node is None:
+        raise RuntimeError("Node.js is needed to run docs/demo/keyword.js")
+    meta = meta.reset_index(drop=True)
+    datasets = meta["dataset"].astype(str).tolist()
+    frontal = ((meta["view"].astype(str) == "frontal").astype(int).tolist() if "view" in meta
+               else [0] * len(meta))
+    script = Path(__file__).resolve().parents[2] / "scripts" / "keyword_parity.mjs"
+    with tempfile.TemporaryDirectory() as d:
+        inp = Path(d) / "cases.json"
+        inp.write_text(json.dumps({"data": data, "datasets": datasets, "frontal": frontal, "cases": cases}),
+                       encoding="utf-8")
+        run = subprocess.run([node, str(script), str(inp)], capture_output=True, text=True, encoding="utf-8")
+    if run.returncode:
+        raise RuntimeError(run.stderr[-2000:])
+    js = json.loads(run.stdout)
+    kw = K.KeywordIndex(meta)
+    diffs = []
+    for c, j in zip(cases, js):
+        q = K.parse_query(c["text"])
+        mask = np.array(c["mask"], bool) if c.get("mask") is not None else None
+        sim = np.array(c["similarity"], np.float64) if c.get("similarity") is not None else None
+        r = kw.search(q, c.get("mode", "all"), mask, sim)
+        py = {"query": _js_query(q), "mode": r.mode, "rows": [m.row for m in r.matches],
+              "tiers": [m.tier for m in r.matches], "n": [m.n for m in r.matches], "counts": r.counts,
+              "evidence": [{k: [[e.kind, e.status] for e in v] for k, v in m.evidence.items()} for m in r.matches[:20]]}
+        for key, v in py.items():
+            if v != j.get(key):
+                diffs.append(f"{c['text']!r} ({c.get('mode', 'all')}): {key} differs: python {str(v)[:160]} / "
+                             f"javascript {str(j.get(key))[:160]}")
+    return diffs
+
+
+def keyword_cases(meta: pd.DataFrame, emb: np.ndarray | None = None, n_image: int = 10, seed: int = 0) -> list[dict]:
+    """Queries for keyword_parity: every finding alone in both modes, combinations, exclusions, French, unknown
+    words, a source filter, and finding queries ranked by similarity to `n_image` archive images."""
+    from . import keyword as K
+
+    rng = np.random.default_rng(seed)
+    texts = [*K.CONCEPTS, "effusion and cardiomegaly", "effusion or cardiomegaly", "pneumonia or tuberculosis or edema",
+             "effusion without pneumothorax", "-pneumonia opacity", "no pneumothorax but effusion",
+             "épanchement pleural sans pneumothorax", "pneumonie virale", "cardiomégalie et œdème", "pas de pneumonie",
+             "small left lower lobe pneumonia", "pacemaker", "Pleural effusions", "enlarged heart", "TB", "x-ray: nodules",
+             "normal chest", "atelectasis / opacity", "nodule et masse"]
+    cases = [{"text": t, "mode": m} for t in texts for m in ("all", "any")]
+    ds = meta["dataset"].astype(str).to_numpy()
+    for src in sorted(set(ds)):
+        cases.append({"text": "pneumonia or effusion or nodule", "mode": "all", "mask": (ds == src).astype(int).tolist()})
+    if emb is not None:
+        for i in rng.choice(len(emb), min(n_image, len(emb)), replace=False):
+            sim = (emb @ emb[i]).astype(np.float32)
+            for t in ("pneumonia", "effusion or cardiomegaly", "no finding"):
+                cases.append({"text": t, "mode": "all", "similarity": [float(x) for x in sim]})
+    return cases
+
+
 def region_basis(cells: np.ndarray, chunk: int = 512) -> tuple[np.ndarray, np.ndarray]:
     """Uncentred PCA of the archive's cell features [N, 49, 512] (eigenvectors of the second-moment matrix, largest
     first): a cell c is stored as z = U_D^T c, so a window's sum is U_D z_sum and its cosine with a query region q
@@ -964,7 +1090,7 @@ def main(argv: list[str] | None = None) -> None:
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None)
-    ap.add_argument("--step", choices=["export", "validate", "guard", "assets", "regions", "ui", "upload"],
+    ap.add_argument("--step", choices=["export", "validate", "guard", "assets", "regions", "keywords", "ui", "upload"],
                     required=True)
     ap.add_argument("--region-dims", type=int, default=None)
     ap.add_argument("--region-storage", choices=["int4", "int8", "float16"], default="int4")
@@ -1000,6 +1126,23 @@ def main(argv: list[str] | None = None) -> None:
         agreement = json.loads((build / "check" / "region_agreement.json").read_text(encoding="utf-8")) \
             if (build / "check" / "region_agreement.json").exists() else {}
         print(add_regions(cfg, site, basis, dims, args.region_storage, agreement))
+    elif args.step == "keywords":
+        info = keyword_assets(cfg, site)
+        size = (site / "keywords.json").stat().st_size
+        print(f"[web] keywords.json: {size / 1e6:.2f} MB, version {info['version']}")
+        from .index import SimiIndex
+
+        index = SimiIndex.load(bundle / "index")
+        meta = index.meta.reset_index(drop=True)
+        emb = index.index.reconstruct_n(0, len(meta)).astype(np.float32)
+        data = json.loads((site / "keywords.json").read_text(encoding="utf-8"))
+        cases = keyword_cases(meta, emb)
+        diffs = keyword_parity(data, meta, cases)
+        print(f"[web] keyword.js against keyword.py: {len(cases)} queries, {len(diffs)} differences")
+        for d in diffs[:20]:
+            print("   ", d)
+        if diffs:
+            raise SystemExit(1)
     elif args.step == "ui":
         demo = Path(__file__).resolve().parents[2] / "docs" / "demo"
         (demo / "ui.json").write_text(json.dumps(ui_data(), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

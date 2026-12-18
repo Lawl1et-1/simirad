@@ -2,6 +2,7 @@
 // view_outputs, the region picker and the "About" text. The search itself is in engine.js.
 
 import * as E from "./engine.js";
+import * as K from "./keyword.js";
 
 const $ = (s, r = document) => r.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -11,7 +12,9 @@ let UI = null;
 const S = {
   archive: null, models: null, ready: false, backend: "", passMs: 0, query: null, box: null, view: null,
   heatRun: 0, textCache: new Map(), textLoading: null, regionLoading: null, prompts: null, loadError: null,
+  keywords: null, kwLoading: null, modelReady: null,
 };
+const modelDone = {};                                     // resolves S.modelReady once the image model works
 
 // ------------------------------------------------------------------------------------------------------ language
 
@@ -21,17 +24,18 @@ export function esc(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
-// Python str.format with the specs the strings use ({x}, {x:.2f}, {x:.3f}); values are HTML-escaped.
+// Python str.format with the specs the strings use ({x}, {x:.2f}, {x:.3f}, {x:,}); values are HTML-escaped.
 function tr(key, vals = {}, l = lang()) {
   const e = UI.strings[key];
   if (!e) return key;
   const tpl = e[l] || e.en;
-  return tpl.replace(/\{\{|\}\}|\{(\w+)(?::\.(\d)f)?\}/g, (m, name, digits) => {
+  return tpl.replace(/\{\{|\}\}|\{(\w+)(?::(?:\.(\d)f|(,)))?\}/g, (m, name, digits, comma) => {
     if (m === "{{") return "{";
     if (m === "}}") return "}";
     let v = vals[name];
     if (v === undefined) return m;
     if (digits !== undefined) v = dec(v, Number(digits), l);
+    else if (comma) v = num(v, l);
     return typeof v === "object" && v && v.html !== undefined ? v.html : esc(v);
   });
 }
@@ -54,7 +58,7 @@ function md(s) {
 
 const T = (key, vals) => md(tr(key, vals));
 // 14,579 in English, 14 579 in French (narrow no-break space, as i18n.count)
-const num = (n) => (lang() === "fr" ? n.toLocaleString("en-US").replace(/,/g, "\u202f") : n.toLocaleString("en-US"));
+const num = (n, l = lang()) => (l === "fr" ? n.toLocaleString("en-US").replace(/,/g, "\u202f") : n.toLocaleString("en-US"));
 const mb = (bytes) => (bytes / 1e6).toFixed(0);
 const pct = (x, digits = 1) => dec(100 * x, digits) + (lang() === "fr" ? "\u00a0%" : "%");
 
@@ -156,6 +160,8 @@ async function start() {
   UI = await (await fetch(new URL("./ui.json", import.meta.url))).json();
   applyStatic();
   wireControls();
+  S.modelReady = new Promise((resolve, reject) => Object.assign(modelDone, { resolve, reject }));
+  S.modelReady.catch(() => {});
   try {
     let shown = 0, total = 0;
     const archive = await E.openArchive(ASSETS, (name, loaded, bytes, cached) => {
@@ -169,6 +175,12 @@ async function start() {
     const m = archive.manifest;
     renderPrivacy();
     renderExamples(); renderFilters(); renderAbout(); renderChips(); renderTextInfo(); renderRegionStatus();
+    try {                                                // keyword search needs no model: it works from here on
+      await ensureKeywords();
+    } catch (err) {
+      console.warn("keyword search unavailable:", err);
+    }
+    $("#sr-search").disabled = false;
     S.models = new E.Models();
     S.models.failGpu = params.get("debug") === "1" && params.get("failgpu") === "1";
     const gpu = await S.models.init(params.get("backend") !== "wasm");
@@ -186,21 +198,42 @@ async function start() {
     }
     S.ready = true;
     S.backend = S.models.backend;
+    modelDone.resolve();
     readyStatus();
     renderHeatInfo();
-    $("#sr-search").disabled = false;
     E.ensureTokenizer(archive).catch(() => {});
     fetch(archive.url("prompts.json")).then((r) => r.json()).then((p) => { S.prompts = p; }).catch(() => {});
   } catch (err) {
     console.error(err);
     status.error = (err && err.message) || String(err);
+    modelDone.reject(err);
     renderStatus();
   }
 }
 
+// keywords.json: the evidence the keyword search reads (small; kept in Cache Storage under its version)
+async function ensureKeywords() {
+  if (S.keywords) return S.keywords;
+  if (!S.kwLoading) {
+    const a = S.archive, m = a.manifest, info = m.keywords;
+    if (!info) throw new Error("this archive build has no keywords.json");
+    S.kwLoading = (async () => {
+      const buf = await E.cachedBytes(a.url(`${info.file}?v=${info.version}`), progressFor("web_what_keywords", m.files[info.file].bytes));
+      const data = JSON.parse(new TextDecoder().decode(buf));
+      const datasets = Array.from({ length: a.n }, (_, i) => a.get(i, "dataset"));
+      const frontal = Uint8Array.from({ length: a.n }, (_, i) => (a.get(i, "view") === "frontal" ? 1 : 0));
+      S.keywords = new K.KeywordIndex(data, { datasets, frontal });
+      return S.keywords;
+    })();
+    S.kwLoading.catch(() => { S.kwLoading = null; });
+  }
+  return S.kwLoading;
+}
+
 function renderPrivacy() {
   const m = S.archive.manifest;
-  const first = mb(m.files[m.image_model].bytes + m.files["embeddings.f32.bin"].bytes + m.files["meta.json"].bytes);
+  const first = mb(m.files[m.image_model].bytes + m.files["embeddings.f32.bin"].bytes + m.files["meta.json"].bytes
+    + (m.keywords ? m.files[m.keywords.file].bytes : 0));
   $("#sr-privacy").innerHTML = T("web_privacy") + " " + T("web_first_visit", { mb: first });
 }
 
@@ -279,8 +312,7 @@ function wireControls() {
   $("#sr-remove").addEventListener("click", clearQuery);
   $("#sr-search").addEventListener("click", () => search());
   $("#sr-text").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); search(); } });
-  $("#sr-text").addEventListener("input", () => { $("#sr-weight-row").hidden = !$("#sr-text").value.trim(); });
-  $("#sr-weight").addEventListener("input", () => { $("#sr-weight-out").textContent = dec($("#sr-weight").value, 1); });
+  $("#sr-text").addEventListener("input", renderKwOptions);
   $("#sr-clear-region").addEventListener("click", () => { S.box = null; drawPicker(); renderRegionStatus(); });
   const picker = $("#sr-picker");
   picker.addEventListener("click", (e) => {
@@ -503,15 +535,20 @@ function renderChips() {
   $("#sr-chips").innerHTML = `<span class="chips-label">${T("web_quick")}</span>` + vocab.map((f) =>
     `<button type="button" class="chip" data-f="${esc(f)}" title="${esc(f)}" lang="${lang() === "fr" && UI.findings_fr[f] ? "fr" : "en"}">${esc(findingName(f))}</button>`).join("");
   $("#sr-chips").querySelectorAll(".chip").forEach((b) => b.addEventListener("click", () => {
-    $("#sr-text").value = b.dataset.f;
-    $("#sr-weight-row").hidden = false;
-    $("#sr-text").focus();
+    $("#sr-text").value = findingName(b.dataset.f);      // a keyword search: instant, no model
+    renderKwOptions();
+    search();
   }));
+}
+
+// the keyword options (all / any, the model-based fallback) show once there is text, as in the Python app
+function renderKwOptions() {
+  $("#sr-kw-options").hidden = !$("#sr-text").value.trim();
 }
 
 function renderTextInfo() {
   const m = S.archive.manifest;
-  $("#sr-text-info").innerHTML = md(esc(m.text_note[lang()] || m.text_note.en)) + " "
+  $("#sr-model-info").innerHTML = md(esc(m.text_note[lang()] || m.text_note.en)) + " "
     + T("web_text_model", { mb: mb(m.files[m.text_model].bytes) });
 }
 
@@ -576,9 +613,10 @@ async function queryEmbedding() {
   return q;
 }
 
-// app.search_view
+// app.search_view: region search when a box is drawn; keyword search when a finding is typed (alone or with the
+// image), or the model-based text search instead when ticked; else image search
 async function search() {
-  if (!S.ready) return;
+  if (!S.archive) return;
   const text = $("#sr-text").value.trim();
   const btn = $("#sr-search");
   if (!S.query && !text) {
@@ -589,31 +627,38 @@ async function search() {
   const k = Math.trunc(Math.min(20, Math.max(1, Number($("#sr-k").value) || 5)));
   $("#sr-k").value = k;
   const opts = { k, datasets: sources(), findings: findings(), diversified: $("#sr-diverse").checked };
+  const useModel = Boolean(text) && $("#sr-use-model").checked;
   btn.disabled = true;
   btn.innerHTML = T("web_busy");
   S.heatRun++;
   try {
+    if ((S.query || useModel) && !S.ready) await S.modelReady;   // keyword search alone needs no model
     const q = S.query ? await queryEmbedding() : null;
-    let out, mode = "image", extra = [];
+    let out, mode = "image", extra = [], kres = null;
     if (q && S.box && S.box.box && S.archive.manifest.regions) {
       await ensureRegions();
       out = E.regionSearch(S.archive, q.embedding, q.cells, S.box.box, { width: q.width, height: q.height }, opts);
       mode = "region";
       if (text) extra = [["text_unused", {}]];
-    } else if (text) {
+    } else if (useModel) {
       const t = await textEmbedding(text);
-      out = E.textSearch(S.archive, t, q ? q.embedding : null, { ...opts, weight: Number($("#sr-weight").value) });
+      out = E.textSearch(S.archive, t, q ? q.embedding : null, { ...opts, weight: 0.5 });  // textsearch.DEFAULT_WEIGHT
       mode = q ? "combined" : "text";
       extra = [["@text_short", {}]];
+    } else if (text) {
+      ({ out, kres } = await runKeyword(text, q, opts, kwMode()));
+      mode = q ? "keyword_image" : "keyword";
     } else {
       out = E.imageSearch(S.archive, q.embedding, opts);
     }
     let results = [], reordered = false;
     if (out.status === "ok") {
-      ({ results, reordered } = $("#sr-first").checked ? E.reportsFirst(S.archive, out.results) : { results: out.results, reordered: false });
+      if (!$("#sr-first").checked) results = out.results;
+      else ({ results, reordered } = kres ? keywordReportsFirst(out.results) : E.reportsFirst(S.archive, out.results));
       await Promise.all(results.map((r) => S.archive.report(r.id).then((rep) => { r.report = rep; }).catch(() => { r.report = {}; })));
     }
-    S.view = { out, mode, extra, text, results, reordered, query: q, heat: null, run: ++S.heatRun };
+    const filtered = opts.datasets.length > 0 || opts.findings.length > 0;
+    S.view = { out, mode, extra, text, results, reordered, query: q, kres, filtered, heat: null, run: ++S.heatRun };
     renderView();
   } catch (e) {
     console.error(e);
@@ -626,6 +671,43 @@ async function search() {
   }
 }
 
+const kwMode = () => (document.querySelector('input[name="sr-kw-mode"]:checked') || {}).value || "all";
+
+// app.SimiRadService.run_keyword: archived exams whose labels or report name the query's findings. With an image,
+// the image-type check runs and the matches are ranked by similarity within each evidence group (no threshold).
+async function runKeyword(text, q, opts, mode) {
+  const kw = await ensureKeywords();
+  const query = K.parseQuery(text, kw.data);
+  const none = (out) => ({ out, kres: { query, mode: query.mode || mode, matches: [], counts: {} } });
+  if (!query.include.length) return none({ status: "no_concept" });
+  let ts = NaN, sim = null;
+  if (q) {
+    const all = S.archive.scoresAll(q.embedding);
+    const g = E.typeRefusal(S.archive, q.embedding, all);
+    if (g.refusal) return none(g.refusal);
+    ts = g.ts;
+    sim = all;
+  }
+  const kres = kw.search(query, mode, S.archive.filterMask(opts.datasets, opts.findings), sim);
+  if (!kres.matches.length) return { out: { status: "no_match", ts }, kres };
+  const top = kres.matches.slice(0, Math.min(kres.matches.length, opts.diversified ? Math.max(5 * opts.k, 50) : opts.k));
+  const res = top.map((m) => ({ id: m.row, score: sim ? sim[m.row] : NaN, tier: m.tier, matched: m.n, evidence: m.evidence }));
+  const plain = res.slice(0, opts.k);
+  const kept = opts.diversified ? E.diversify(S.archive, res, opts.k) : plain;
+  const keptIds = new Set(kept.map((r) => r.id));
+  const leftOut = plain.filter((r) => !keptIds.has(r.id)).length;
+  const message = leftOut ? [[leftOut === 1 ? "kw_left_out_one" : "kw_left_out_many", { m: leftOut }]] : [];
+  return { out: { status: "ok", ts, results: E.rankRows(kept), message, leftOut }, kres };
+}
+
+// app.keyword_reports_first: exams with a report first within each evidence group (tier, matched findings)
+function keywordReportsFirst(results) {
+  const key = (r) => [r.tier === "definite" ? 0 : 1, -r.matched, S.archive.hasReport(r.id) ? 0 : 1];
+  const out = results.map((r, j) => [key(r), j, r])
+    .sort((x, y) => x[0][0] - y[0][0] || x[0][1] - y[0][1] || x[0][2] - y[0][2] || x[1] - y[1]).map((e) => e[2]);
+  return { results: out, reordered: out.some((r, j) => r !== results[j]) };
+}
+
 // ?debug=1: hooks for scripts/agreement tests (src/simirad/webtest.py)
 if (params.get("debug") === "1") {
   window.simirad = {
@@ -636,6 +718,9 @@ if (params.get("debug") === "1") {
       return {
         status: v.out.status, mode: v.mode, ts: v.out.ts, ids: (v.results || []).map((r) => r.id),
         ranks: (v.results || []).map((r) => r.rank), scores: (v.results || []).map((r) => r.score),
+        tiers: (v.results || []).map((r) => r.tier || null),
+        keyword: v.kres ? { include: v.kres.query.include, exclude: v.kres.query.exclude, mode: v.kres.mode,
+          total: v.kres.matches.length, counts: v.kres.counts } : null,
         embedding: v.query && v.query.embedding ? Array.from(v.query.embedding) : null, backend: S.backend,
         summary: $("#sr-summary").innerText, heat: v.heat ? v.heat.map((h) => ({ query: h.query, result: h.result })) : null,
       };
@@ -654,7 +739,64 @@ function labelsLine(results) {                           // pandas value_counts:
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => `${esc(l)} x${n}`).join(", ");
 }
 
+const isKeyword = (v) => v.mode === "keyword" || v.mode === "keyword_image";
+const heatMode = (v) => v.mode === "image" || v.mode === "keyword_image";   // heatmaps need a query image
+const scoreKey = (v) => (isKeyword(v) ? "image" : v.mode);
+
+// app.keyword_what: "**pneumonia**", "all of **effusion**, **cardiomegaly** without **pneumothorax**" (as HTML)
+function keywordWhat(kres) {
+  const q = kres.query, names = (cs) => cs.map((c) => `<strong>${esc(findingName(c))}</strong>`).join(", ");
+  let what = q.include.length === 1 ? names(q.include)
+    : tr(kres.mode === "any" ? "kw_what_any" : "kw_what_all", { a: raw(names(q.include)) });
+  if (q.exclude.length) what += tr("kw_without", { a: raw(names(q.exclude)) });
+  return what;
+}
+
+// app.keyword_view: the summary of a keyword search that found exams
+function keywordSummary(v) {
+  const kres = v.kres, q = kres.query, counts = kres.counts, keys = Object.keys(counts);
+  const total = (ds) => counts[ds].definite + counts[ds].possible;
+  const d = keys.reduce((n, ds) => n + counts[ds].definite, 0), p = keys.reduce((n, ds) => n + counts[ds].possible, 0);
+  const parts = [...keys].sort((x, y) => total(y) - total(x)).map((ds) => (counts[ds].possible
+    ? tr("kw_source_split", { name: datasetName(ds), n: total(ds), d: counts[ds].definite, p: counts[ds].possible })
+    : `${esc(datasetName(ds))} ${num(counts[ds].definite)}`));
+  const lines = [
+    md(tr("kw_summary", { n: kres.matches.length, what: raw(keywordWhat(kres)), d, p })),
+    md(tr("kw_by_source", { s: raw(parts.join(" · ")) })),
+    md(tr(v.query ? "kw_order_image" : "kw_order_plain") + (kres.mode === "any" && q.include.length > 1 ? " " + tr("kw_order_any") : "")),
+  ];
+  const notes = q.unused.length ? [tr("kw_unused", { w: q.unused.join(", ") })] : [];
+  const noReport = keys.filter((ds) => !S.keywords.reportDatasets.has(ds)).sort().map(datasetName);
+  if (noReport.length) notes.push(tr("kw_no_report", { s: noReport.join(", ") }));
+  if (v.reordered) notes.push(tr("kw_reordered"));
+  if (v.out.message.length) notes.push(message(v.out.message));
+  notes.push(tr("kw_definitions"));
+  return lines.join("<br>") + `<br><em>${md(notes.join(" "))}</em>`;
+}
+
+// app.keyword_view: no finding named, nothing found, or the image refused
+function keywordMessage(v) {
+  const kres = v.kres, q = kres.query;
+  if (v.out.status === "no_concept") {
+    if (q.exclude.length) return md(tr("kw_only_exclude", { q: q.text }));
+    const vocab = S.keywords.data.concepts.map(findingName).join(", ");
+    return md(tr("kw_no_concept", { q: q.text, vocab }) + " " + tr("kw_try_model", { label: tr("kw_model_label") }));
+  }
+  let msg = v.out.status === "unsupported" ? message(v.out.message)
+    : tr(v.filtered ? "kw_no_match_filters" : "kw_no_match", { what: raw(keywordWhat(kres)) });
+  if (q.unused.length) msg += `<br><em>${tr("kw_unused", { w: q.unused.join(", ") })}</em>`;
+  return md(msg);
+}
+
 function summaryHtml(v) {
+  const heat = $("#sr-heat").checked, grid = S.archive.manifest.heatmap;
+  let s = isKeyword(v) ? keywordSummary(v) : plainSummary(v);
+  if (heat && !heatMode(v)) s += `<br><em>${T(v.mode === "region" ? "heat_not_region" : "heat_not_text")}</em>`;
+  else if (heat && grid.cards > 0 && grid.cards < v.results.length) s += `<br><em>${T("heat_limited", { n: grid.cards })}</em>`;
+  return s;
+}
+
+function plainSummary(v) {
   const res = v.results;
   const label = tr(`score_${v.mode}`);
   const what = v.mode === "text" || v.mode === "combined" ? tr(`what_${v.mode}`, { q: v.text }) : tr(`what_${v.mode}`);
@@ -668,10 +810,33 @@ function summaryHtml(v) {
     msg = (msg + " " + extra).trim();
   }
   if (msg) s += `<br><em>${md(msg)}</em>`;
-  const heat = $("#sr-heat").checked, grid = S.archive.manifest.heatmap;
-  if (heat && v.mode !== "image") s += `<br><em>${T(v.mode === "region" ? "heat_not_region" : "heat_not_text")}</em>`;
-  else if (heat && grid.cards > 0 && grid.cards < res.length) s += `<br><em>${T("heat_limited", { n: grid.cards })}</em>`;
   return s;
+}
+
+const tierPill = (t) => `<span class="tier tier-${t}">${esc(tr(`kw_${t}`))}</span>`;
+
+// app.evidence_text: the label, the MeSH tag, or the report clause with the mention marked (reports stay in English)
+function evidenceText(e, ds, rep) {
+  let out;
+  if (e.kind === "report") {
+    const clause = String(rep[e.field] || "").slice(e.a, e.b);
+    const x = `<span lang="en">${esc(clause.slice(0, e.s))}<mark>${esc(clause.slice(e.s, e.e))}</mark>${esc(clause.slice(e.e))}</span>`;
+    const sec = e.field === "findings" || e.field === "impression" ? tr(`sec_${e.field}`).toLowerCase() : tr("kw_sec_report");
+    out = tr("kw_ev_report", { sec, x: raw(x) });
+  } else if (e.kind === "mesh") {
+    out = tr("kw_ev_mesh", { x: raw(`<span lang="en">${esc(e.detail)}</span>`) });
+  } else {
+    out = tr("kw_ev_label", { src: datasetName(ds), x: raw(`<span lang="en">${esc(e.detail)}</span>`) });
+  }
+  if (e.status !== "positive") out += ` (${esc(tr(e.kind === "mesh" ? "kw_borderline" : `kw_status_${e.status}`))})`;
+  return out;
+}
+
+// app.evidence_html: "Why it matched", up to two pieces of evidence per matched finding
+function evidenceHtml(evidence, ds, rep, perFinding = 2) {
+  const items = Object.entries(evidence || {}).flatMap(([c, evs]) => evs.slice(0, perFinding).map((e) =>
+    `<li>${tierPill(e.tier)} <b>${esc(findingName(c))}</b>: ${evidenceText(e, ds, rep)}</li>`));
+  return items.length ? `<div class="why"><div class="why-title">${T("kw_why")}</div><ul>${items.join("")}</ul></div>` : "";
 }
 
 function viewName(i) {
@@ -692,7 +857,10 @@ const REPORT_FIELDS = [["indication", "sec_indication"], ["comparison", "sec_com
 
 function cardHtml(r, i, v) {                             // app.render_cards
   const a = S.archive, id = r.id, get = (c) => a.get(id, c);
-  const head = `#${r.rank} &middot; ${esc(tr(`score_${v.mode}`))} ${dec(r.score, 3)} &middot; ${esc(datasetName(get("dataset")))}`;
+  const bits = [`#${r.rank}`];
+  if (r.tier) bits.push(tierPill(r.tier));                 // keyword search: definite / possible
+  if (!Number.isNaN(r.score)) bits.push(`${esc(tr(`score_${scoreKey(v)}`))} ${dec(r.score, 3)}`);
+  const head = [...bits, esc(datasetName(get("dataset")))].join(" &middot; ");
   const metaBits = [get("institution") + (get("country") ? `, ${get("country")}` : ""), viewName(id),
     `${get("sex")} ${get("age")}`.trim(), get("study_id") ? tr("study", { id: get("study_id") }) : ""].filter((b) => b);
   const rep = r.report || {};
@@ -704,7 +872,7 @@ function cardHtml(r, i, v) {                             // app.render_cards
   if (get("finding_labels")) labels += tr("card_findings", { f: findingsText(get("finding_labels")) });
   if (get("mesh")) labels += ` &middot; MeSH: ${esc(get("mesh"))}`;
   const alt = esc(altText(r));
-  const heat = $("#sr-heat").checked && v.mode === "image" && v.heat && v.heat[i];
+  const heat = $("#sr-heat").checked && heatMode(v) && v.heat && v.heat[i];
   let media;
   if (heat) {
     media = `<div class="media heat"><div class="pair"><figure><figcaption>${T("this_exam")}</figcaption>`
@@ -716,7 +884,8 @@ function cardHtml(r, i, v) {                             // app.render_cards
     media = `<div class="media"><div class="shot"><img src="${esc(a.thumbUrl(id))}" alt="${alt}" crossorigin="anonymous" loading="lazy">${mark}</div></div>`;
   }
   return `<article class="card" aria-label="${esc(tr("result_aria", { n: r.rank }))}">${media}`
-    + `<div class="body"><div class="head">${head}</div><div class="meta">${esc(metaBits.join(" · "))}</div>${report}`
+    + `<div class="body"><div class="head">${head}</div><div class="meta">${esc(metaBits.join(" · "))}</div>`
+    + `${r.evidence ? evidenceHtml(r.evidence, get("dataset"), rep) : ""}${report}`
     + `<div class="labels">${labels}</div></div></article>`;
 }
 
@@ -728,14 +897,17 @@ function renderView() {
   if (!v) { sum.innerHTML = `<div class="empty">${T("empty_state")}</div>`; return; }
   if (v.error) { sum.innerHTML = `<div class="refusal" role="alert">${T(v.error)}</div>`; return; }
   if (v.failure) { sum.innerHTML = `<div class="refusal" role="alert">${esc(v.failure)}</div>`; return; }
-  if (v.out.status !== "ok") { sum.innerHTML = `<div class="refusal">${md(message(v.out.message))}</div>`; return; }
+  if (v.out.status !== "ok") {
+    sum.innerHTML = `<div class="refusal">${v.kres ? keywordMessage(v) : md(message(v.out.message))}</div>`;
+    return;
+  }
   sum.innerHTML = summaryHtml(v);
   cards.innerHTML = `<div class="results">${v.results.map((r, i) => cardHtml(r, i, v)).join("")}</div>`;
   placeBoxes();
-  if (v.heat && $("#sr-heat").checked && v.mode === "image") paintHeat(v);
+  if (v.heat && $("#sr-heat").checked && heatMode(v)) paintHeat(v);
   renderGallery(v);
   renderTable(v);
-  if ($("#sr-heat").checked && v.mode === "image" && !v.heat && !v.heatBusy) computeHeat(v);
+  if ($("#sr-heat").checked && heatMode(v) && !v.heat && !v.heatBusy) computeHeat(v);
 }
 
 function placeBoxes() {                                   // region search: outline the matched window on each result
@@ -755,13 +927,15 @@ function placeBoxes() {                                   // region search: outl
 function renderGallery(v) {
   $("#sr-viewer").hidden = false;
   $("#sr-gallery").innerHTML = v.results.map((r) => `<figure><img src="${esc(S.archive.thumbUrl(r.id))}" alt="${esc(altText(r))}" crossorigin="anonymous" loading="lazy">`
-    + `<figcaption>#${r.rank} ${dec(r.score, 3)} · ${esc(S.archive.get(r.id, "label"))}</figcaption></figure>`).join("");
+    + `<figcaption>#${r.rank} ${r.tier && Number.isNaN(r.score) ? esc(tr(`kw_${r.tier}`)) : dec(r.score, 3)}`
+    + ` · ${esc(S.archive.get(r.id, "label"))}</figcaption></figure>`).join("");
 }
 
 function renderTable(v) {
   const cols = UI.table_columns;
   $("#sr-table-box").hidden = false;
-  const cell = (r, c) => (c === "rank" ? r.rank : c === "score" ? r.score.toFixed(4) : S.archive.get(r.id, c));
+  const cell = (r, c) => (c === "rank" ? r.rank : c === "score" ? (Number.isNaN(r.score) ? "" : r.score.toFixed(4))
+    : S.archive.get(r.id, c));
   $("#sr-table").innerHTML = `<thead><tr>${cols.map((c) => `<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>`
     + v.results.map((r) => `<tr>${cols.map((c) => `<td>${esc(cell(r, c))}</td>`).join("")}</tr>`).join("") + "</tbody>";
 }

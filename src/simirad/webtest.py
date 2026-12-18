@@ -12,6 +12,7 @@ import argparse
 import glob
 import io
 import random
+import re
 import shutil
 import struct
 import threading
@@ -672,6 +673,89 @@ def run_agreement(cfg, site: Path, n: int = 50, backend: str = "wasm") -> tuple[
     return t, summary
 
 
+KEYWORD_JS = """
+async ({k, text, mode}) => {
+  const before = window.simirad.searches;
+  document.querySelector('#sr-k').value = String(k);
+  document.querySelector('#sr-text').value = text;
+  document.querySelector(`input[name="sr-kw-mode"][value="${mode}"]`).checked = true;
+  document.querySelector('#sr-use-model').checked = false;
+  return before;
+}
+"""
+
+KEYWORD_TEXTS = ["pneumonia", "effusion", "cardiomegaly", "no finding", "atelectasis", "nodule", "mass", "hernia",
+                 "pneumothorax", "edema", "emphysema", "fibrosis", "infiltration", "consolidation", "pleural thickening",
+                 "opacity", "granuloma", "tuberculosis", "bacterial pneumonia", "pneumonie virale",
+                 "effusion and cardiomegaly", "effusion or cardiomegaly", "effusion without pneumothorax",
+                 "small left pleural effusions", "pas de pneumonie", "pacemaker", "-pneumonia opacity"]
+
+
+def _plain(md: str) -> str:
+    """The Python app's summary markdown as the page shows it (bold and italics markers dropped)."""
+    return re.sub(r"\*\*|(?<![\w])_|_(?![\w])", "", md).replace("  \n", "\n").strip()
+
+
+def run_keyword_agreement(cfg, site: Path, n_images: int = 10, backend: str = "wasm") -> tuple[pd.DataFrame, dict]:
+    """Keyword search in the web app (real page in Chrome, local copy of the assets) vs the Python app on the same
+    public archive: the shown exams (k = 5 and 10, one per patient, reports first), their tiers, and the summary
+    text, for finding queries alone and with n_images held-out query images (ranked by similarity in both)."""
+    from playwright.sync_api import sync_playwright
+
+    from .app import load_hosted_service, search_view
+
+    service = load_hosted_service(cfg, cfg["web"]["bundle_dir"])
+    cases = [{"text": t, "mode": m, "image": None} for t in KEYWORD_TEXTS for m in ("all", "any")]
+    cases += [{"text": t, "mode": "all", "image": q["path"]} for q in agreement_queries(cfg, n_images)
+              for t in ("pneumonia", "effusion or cardiomegaly")]
+    rows = []
+    with StaticServer({"": DOCS, "/assets": site}) as srv, sync_playwright() as p:
+        browser = launch_chrome(p, webgpu=backend == "webgpu")
+        page = browser.new_page()
+        page.on("console", lambda m: m.type == "error" and print("[browser]", m.text[:300]))
+        page.goto(f"{srv.url}/demo/?assets=/assets/&debug=1&lang=en&backend={backend}")
+        page.wait_for_function("window.simirad && (window.simirad.ready() || window.simirad.error())", timeout=900000)
+        if page.evaluate("window.simirad.error()"):
+            raise RuntimeError(f"web app failed to load: {page.evaluate('window.simirad.error()')}")
+        shown = None
+        for c in cases:
+            if c["image"] != shown:
+                if c["image"] is None:
+                    page.click("#sr-remove")
+                else:
+                    loaded = page.evaluate("window.simirad.queries")
+                    page.set_input_files("#sr-file", c["image"])
+                    page.wait_for_function(f"window.simirad.queries > {loaded}", timeout=60000)
+                shown = c["image"]
+            img = python_view(Path(c["image"]).read_bytes()) if c["image"] else None
+            row = {"query": c["text"], "mode": c["mode"], "image": Path(c["image"]).name if c["image"] else ""}
+            for k in (5, 10):
+                v = search_view(service, img, k, None, None, None, True, True, None, c["text"], lang="en",
+                                kw_mode=c["mode"])
+                before = page.evaluate(KEYWORD_JS, {"k": k, "text": c["text"], "mode": c["mode"]})
+                page.click("#sr-search")
+                page.wait_for_function(f"window.simirad.searches > {before}", timeout=300000)
+                w = page.evaluate("window.simirad.view()")
+                ids = [int(i) for i in v.results.get("index_id", [])]
+                tiers = list(v.results.get("tier", []))
+                row[f"same list k={k}"] = ids == (w.get("ids") or [])
+                row[f"same tiers k={k}"] = tiers == [t for t in (w.get("tiers") or [])]
+                if k == 5:
+                    row["same summary"] = _plain(v.summary) == (w.get("summary") or "").strip()
+                    row["python summary"], row["web summary"] = _plain(v.summary)[:300], (w.get("summary") or "")[:300]
+            rows.append(row)
+            print(f"[keyword] {len(rows)}/{len(cases)} {c['text']!r} {c['mode']} {row['image'] or '-'}: "
+                  f"{row['same list k=5']} {row['same list k=10']} {row['same summary']}", flush=True)
+        browser.close()
+    t = pd.DataFrame(rows)
+    alone, with_image = t[t["image"] == ""], t[t["image"] != ""]
+    summary = {"queries": len(t), "finding only": len(alone), "with an image": len(with_image), "backend": backend}
+    for name, g in (("finding only", alone), ("with an image", with_image)):
+        for col in ("same list k=5", "same list k=10", "same tiers k=5", "same summary"):
+            summary[f"{name}: {col}"] = float(g[col].mean()) if len(g) else float("nan")
+    return t, summary
+
+
 REGION_JS = """
 async (box) => {
   const before = window.simirad.searches;
@@ -731,7 +815,7 @@ def main(argv=None):
     from .config import load_config
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=["parity", "models", "tokenizer"])
+    ap.add_argument("check", choices=["parity", "models", "tokenizer", "keywords"])
     ap.add_argument("--model", default="image_f16")
     ap.add_argument("--per-source", type=int, default=10)
     ap.add_argument("--backends", default="wasm,webgpu")
@@ -751,6 +835,30 @@ def main(argv=None):
               "WebAssembly thread (as on GitHub Pages). Retrieval and guard: public archive, current Python guard.\n\n"
               + to_markdown(t) + "\n")
         (cfg.path("results_dir") / "web_browser_models.md").write_text(md, encoding="utf-8")
+        print(md)
+    elif args.check == "keywords":
+        site = Path(cfg["web"]["build_dir"]) / "upload" / "web"
+        t, summary = run_keyword_agreement(cfg, site, backend=args.backends.split(",")[0])
+        t.to_csv(Path(cfg["cache"]["tmp"]) / "keyword_agreement.csv", index=False)
+        lines = ["## Keyword search in Chrome vs the Python app", "",
+                 "The web page (docs/demo, local copy of the public archive's assets, "
+                 f"{summary['backend']}) and the Python app on the same public archive: the exams shown (k = 5 and 10, "
+                 "one per patient, reports first), their tiers (definite / possible) and the summary text. "
+                 f"{summary['finding only']} finding queries (each with 'all' and 'any'), and "
+                 f"{summary['with an image']} queries combining a finding with a held-out image (ranked by "
+                 "similarity, which the browser computes with its own model).", "",
+                 "| queries | same list (k = 5) | same list (k = 10) | same tiers (k = 5) | same summary |",
+                 "|---|---|---|---|---|"]
+        for name in ("finding only", "with an image"):
+            lines.append(f"| {name} | " + " | ".join(f"{summary[f'{name}: {c}']:.0%}" for c in
+                         ("same list k=5", "same list k=10", "same tiers k=5", "same summary")) + " |")
+        diff = t[~(t["same list k=5"] & t["same list k=10"] & t["same summary"])]
+        if len(diff):
+            lines += ["", "Differences:", ""] + [f"* {r['query']!r} ({r['mode']}, {r['image'] or 'no image'}): "
+                                                 f"lists {r['same list k=5']}/{r['same list k=10']}, summary "
+                                                 f"{r['same summary']}" for _, r in diff.iterrows()]
+        md = "\n".join(lines) + "\n"
+        (cfg.path("results_dir") / "web_keywords.md").write_text(md, encoding="utf-8")
         print(md)
     elif args.check == "tokenizer":
         from .evaluate import to_markdown
