@@ -655,7 +655,7 @@ def qualitative_examples(cfg: Config, state: dict, out_path: Path, n: int = 5, k
     fig.suptitle(f"Same finding as the query? {n} random held-out queries (seed {cfg.seed}; the first drawn among "
                  f"pneumonia queries), public archive only. Rows: app today, then {best}. Green = shares a finding.",
                  fontsize=8.5)
-    fig.tight_layout()
+    fig.tight_layout(rect=(0, 0, 1, 0.985))   # room for the title above the first row
     fig.savefig(out_path, dpi=105)
     plt.close(fig)
     return info
@@ -772,7 +772,8 @@ def measure_costs(cfg: Config, encoders: list[str], workdir: Path) -> str:
                               dynamo=False)
             sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
             out = sess.run(None, {"pixels": x.numpy()})[0]
-            cos = float((out / np.linalg.norm(out)) @ (ref / np.linalg.norm(ref)).T)
+            o, r = out.ravel(), ref.ravel()
+            cos = float(o @ r / (np.linalg.norm(o) * np.linalg.norm(r)))
             t_ort = _time(lambda: sess.run(None, {"pixels": x.numpy()}), n=5)
             mb = sum(f.stat().st_size for f in workdir.glob(f"{enc_name}.onnx*")) / 1e6
             onnx_note = f"yes (cosine to PyTorch {cos:.6f})"
