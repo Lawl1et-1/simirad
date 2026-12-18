@@ -50,6 +50,7 @@ REPORT_FIELDS = (("indication", "sec_indication"), ("comparison", "sec_compariso
 TABLE_COLUMNS = ["rank", "score", "dataset", "institution", "view", "finding_labels", "label", "patient_id",
                  "study_id", "item_id"]
 DISPLAY_SIZE = 512  # longest side of result images
+THEME = gr.themes.Default(primary_hue="teal")  # same accent as the project page and the browser demo
 EMBED_ORIGINS = ("https://lawl1et-1.github.io",)  # pages allowed to switch the theme of an embedded app
 
 
@@ -179,7 +180,7 @@ html[data-lang="fr"] .l-en, html:not([data-lang="fr"]) .l-fr { display: none !im
 .sr-noreport { margin: 10px 0 0; color: var(--sr-muted); font-style: italic; }
 .sr-pill { display: inline-block; padding: 0 8px; margin-right: 6px; border-radius: 999px; font-size: .8rem;
   border: 1px solid var(--border-color-primary); color: var(--body-text-color); }
-/* Accessibility: a focus ring that shows on white and on the orange button (Gradio's is white), and readable
+/* Accessibility: a focus ring that shows on white and around the teal button (Gradio's is white), and readable
    hints (Gradio's info, placeholder and upload greys are ~1.9:1 on white) */
 .gradio-container button:focus-visible, .gradio-container [role="button"]:focus-visible,
 .gradio-container input:focus-visible, .gradio-container textarea:focus-visible,
@@ -879,7 +880,7 @@ def launch(demo: gr.Blocks, cfg: Config, port: int | None = None, share: bool = 
     online demo)."""
     origins = tuple(cfg["app"].get("embed_origins") or EMBED_ORIGINS)
     return demo.launch(server_name=cfg["app"]["server_name"], server_port=port or cfg["app"]["server_port"],
-                       share=share, css=CSS, i18n=getattr(demo, "sr_i18n", None), ssr_mode=False,
+                       share=share, css=CSS, theme=THEME, i18n=getattr(demo, "sr_i18n", None), ssr_mode=False,
                        allowed_paths=getattr(demo, "sr_allowed_paths", None),
                        app_kwargs={"middleware": [Middleware(PageSetup, origins=origins)]}, **kwargs)
 

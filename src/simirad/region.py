@@ -87,7 +87,7 @@ def cells_to_box(cells: tuple[int, int, int, int], width: int, height: int, size
     return max(0.0, x0), max(0.0, y0), min(float(width), x1), min(float(height), y1)
 
 
-def draw_box(img: Image.Image, box, colour=(255, 140, 0), width: int | None = None) -> Image.Image:
+def draw_box(img: Image.Image, box, colour=(20, 184, 166), width: int | None = None) -> Image.Image:
     out = img.convert("RGB").copy()
     w = width or max(2, round(max(out.size) / 160))
     ImageDraw.Draw(out).rectangle([box[0], box[1], box[2] - 1, box[3] - 1], outline=colour, width=w)

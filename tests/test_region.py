@@ -69,4 +69,4 @@ def test_region_index_load_rejects_a_stale_index(tmp_path, monkeypatch):
 def test_draw_box_outlines_without_filling():
     img = Image.new("RGB", (100, 80), (10, 10, 10))
     out = np.asarray(draw_box(img, (20, 20, 60, 50), width=2))
-    assert tuple(out[20, 30]) == (255, 140, 0) and tuple(out[35, 40]) == (10, 10, 10)
+    assert tuple(out[20, 30]) == (20, 184, 166) and tuple(out[35, 40]) == (10, 10, 10)   # teal outline
