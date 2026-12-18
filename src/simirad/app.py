@@ -100,6 +100,7 @@ class EnglishUI:
 
 
 CSS = """
+html { scroll-padding-bottom: 84px; }   /* focused controls scroll into view above the fixed footer */
 :root { --sr-muted: #4b5563; }           /* 7.6:1 on white */
 .dark { --sr-muted: #c9ced6; }           /* 10:1 on Gradio's dark background */
 .gradio-container { max-width: 1480px !important; padding-bottom: 76px !important; }
@@ -141,8 +142,18 @@ CSS = """
 .sr-noreport { margin: 10px 0 0; color: var(--sr-muted); font-style: italic; }
 .sr-pill { display: inline-block; padding: 0 8px; margin-right: 6px; border-radius: 999px; font-size: .8rem;
   border: 1px solid var(--border-color-primary); color: var(--body-text-color); }
-:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
-.info-text { color: var(--sr-muted) !important; }   /* Gradio's default info grey is ~1.9:1 on white */
+/* Accessibility: a focus ring that shows on white and on the orange button (Gradio's is white), and readable
+   hints (Gradio's info, placeholder and upload greys are ~1.9:1 on white) */
+.gradio-container button:focus-visible, .gradio-container [role="button"]:focus-visible,
+.gradio-container input:focus-visible, .gradio-container textarea:focus-visible,
+.gradio-container summary:focus-visible { outline: 3px solid #1f2937 !important; outline-offset: 2px !important; }
+.dark .gradio-container button:focus-visible, .dark .gradio-container [role="button"]:focus-visible,
+.dark .gradio-container input:focus-visible, .dark .gradio-container textarea:focus-visible,
+.dark .gradio-container summary:focus-visible { outline-color: #e5e7eb !important; }
+.info-text, .gradio-container .or { color: var(--sr-muted) !important; }
+.gradio-container textarea::placeholder, .gradio-container input::placeholder { color: #6b7280 !important;
+  opacity: 1 !important; }
+.dark .gradio-container textarea::placeholder, .dark .gradio-container input::placeholder { color: #a1a1aa !important; }
 """
 
 
@@ -517,18 +528,19 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
                                         interactive=False, elem_id="sr-examples",
                                         label="Example queries: held-out exams, not in the archive (select one)")
                 image = gr.Image(type="pil", label="Query image (PNG or JPG)", height=280,
-                                 sources=["upload", "clipboard"])
-                with gr.Accordion("Search a region only (optional)", open=False, visible=service.regions is not None):
-                    region_picker = gr.Image(type="pil", interactive=False, height=260, buttons=[], elem_id="sr-picker",
-                                      label="Click two opposite corners of the region on this copy of the query")
-                    region_status = gr.Markdown(REGION_IDLE)
-                    clear_region = gr.Button("Clear region", size="sm", variant="secondary")
+                                 sources=["upload", "clipboard"], alt_text="Your query image")
                 btn = gr.Button("Find similar exams", variant="primary", size="lg", elem_id="sr-search")
                 text_q = gr.Textbox(label="Text query (optional): alone, or with the image", lines=1, max_lines=3,
                                     placeholder="e.g. pleural effusion (press Enter to search)",
                                     info=service.text_note, visible=service.text_encoder is not None)
                 text_w = gr.Slider(0.0, 1.0, value=DEFAULT_WEIGHT, step=0.1, visible=False,
                                    label="Text weight when combined with an image (0 = image only, 1 = text only)")
+                with gr.Accordion("Search a region only (optional)", open=False, visible=service.regions is not None):
+                    region_picker = gr.Image(type="pil", interactive=False, height=260, buttons=[], elem_id="sr-picker",
+                                             alt_text="Copy of your query image for choosing a region",
+                                      label="Click two opposite corners of the region on this copy of the query")
+                    region_status = gr.Markdown(REGION_IDLE)
+                    clear_region = gr.Button("Clear region", size="sm", variant="secondary")
                 gr.Markdown("**Filters** (optional, empty = everything)")
                 with gr.Row(elem_id="sr-filters"):
                     datasets = gr.Dropdown(service.source_choices(), value=default_datasets, multiselect=True,
