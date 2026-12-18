@@ -157,23 +157,25 @@ def steering_table(val_emb: np.ndarray, val_meta: pd.DataFrame, archive_emb: np.
     return pd.DataFrame(rows)
 
 
-def quality_note(csv_path: Path, short: bool = False) -> str:
+def quality_note(csv_path: Path, short: bool = False, lang: str = "en") -> str:
     """One sentence for the UI, from results/text_search.csv (or a warning when it is missing). `short`: the
     reminder shown with text results."""
+    from .i18n import tr
+
     if not Path(csv_path).exists():
-        return "Experimental: text search has not been evaluated for this archive (run simirad-text-eval)."
+        return tr("quality_missing", lang)
     t = pd.read_csv(csv_path)
     t = t[t["table"] == "text"]
     w = t.dropna(subset=["AP within source"])
     lift = float((w["AP within source"] - w["chance within source"]).mean()) if len(w) else float("nan")
     better = int((w["AP within source"] > w["chance within source"]).sum())
-    verdict = "weak: use it as a rough filter, not a finder" if not lift >= 0.1 else "moderate"
+    weak = not lift >= 0.1
+    ap, ch = float(w["AP within source"].mean()), float(w["chance within source"].mean())
     if short:
-        return (f"Text search is {verdict.split(':')[0]} on validation images (mean AP "
-                f"{w['AP within source'].mean():.2f} vs {w['chance within source'].mean():.2f} by chance).")
-    return (f"Experimental, {verdict}. On validation images, within one source, text search ranks the named finding "
-            f"above chance for {better} of {len(w)} findings (mean AP {w['AP within source'].mean():.2f} vs "
-            f"{w['chance within source'].mean():.2f} by chance).")
+        return tr("quality_short", lang, verdict=tr("verdict_short_weak" if weak else "verdict_short_moderate", lang),
+                  ap=ap, ch=ch)
+    return tr("quality_long", lang, verdict=tr("verdict_weak" if weak else "verdict_moderate", lang), b=better,
+              n=len(w), ap=ap, ch=ch)
 
 
 def main(argv: list[str] | None = None) -> None:

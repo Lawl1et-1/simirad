@@ -94,8 +94,10 @@ class Guard:
         # an archive without its own calibration gets the strictest known threshold (refuse rather than mislead)
         return self.sim_thresholds.get(dataset, max(self.sim_thresholds.values()))
 
-    def supported_types(self) -> str:
-        return ", ".join(sorted(set(self.modalities.values()))) or "the archive's image types"
+    def supported_types(self, lang: str = "en") -> str:
+        from .i18n import modality
+
+        return ", ".join(sorted({modality(m, lang) for m in self.modalities.values()})) or "?"
 
 
 @dataclass
@@ -128,31 +130,31 @@ def diversify(res: pd.DataFrame, index, k: int, dup_threshold: float = 0.995) ->
     return res.loc[kept]
 
 
-def left_out_message(left_out: int, n: int, continued: bool) -> str:
+def left_out_message(left_out: int, n: int, continued: bool, lang: str = "en") -> str:
     """Sentence for results left out by diversification, counted against the n best-ranked images."""
-    return (f"{left_out} of the {n} most similar images "
-            + ("is another image of a patient already in the list (or a near-duplicate) and was"
-               if left_out == 1 else
-               "are other images of patients already in the list (or near-duplicates) and were")
-            + " left out (one result per patient)"
-            + ("; the list continues with the next most similar exams." if continued else "."))
+    from .i18n import tr
+
+    return (tr("left_out_one" if left_out == 1 else "left_out_many", lang, m=left_out, n=n)
+            + (tr("continues", lang) if continued else "."))
 
 
-def type_refusal(index, guard: Guard, query: np.ndarray) -> Outcome | None:
+def type_refusal(index, guard: Guard, query: np.ndarray, lang: str = "en") -> Outcome | None:
     """The image-type check alone: an 'unsupported' Outcome, or None when the image looks like the archive's."""
+    from .i18n import tr
+
     ts = float(knn_type_scores(index, query, guard.k)[0])
     if ts >= guard.type_threshold:
         return None
-    msg = (f"**Unsupported image type.** SimiRad's archive contains {guard.supported_types()} images, and this "
-           f"image does not look like one: its mean similarity to the {guard.k} closest archive images is "
-           f"{ts:.3f}, below the calibrated minimum of {guard.type_threshold:.3f}. No results are shown.")
+    msg = tr("unsupported", lang, types=guard.supported_types(lang), k=guard.k, ts=ts, thr=guard.type_threshold)
     return Outcome("unsupported", index.meta.iloc[0:0], ts, None, 0, msg)
 
 
 def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=None, labels=None,
-                   findings=None, diversified: bool = False) -> Outcome:
+                   findings=None, diversified: bool = False, lang: str = "en") -> Outcome:
     """Image-type check, then search, then the per-archive similarity threshold (then one result per patient)."""
-    refusal = type_refusal(index, guard, query)
+    from .i18n import tr
+
+    refusal = type_refusal(index, guard, query, lang)
     if refusal is not None:
         return refusal
     ts = float(knn_type_scores(index, query, guard.k)[0])
@@ -160,15 +162,14 @@ def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=
     n_cand = min(len(index), max(5 * k, 50)) if diversified else k
     res = index.search(query, k=n_cand, labels=labels or None, datasets=datasets or None, findings=findings or None)
     if res.empty:
-        return Outcome("no_match", empty, ts, None, 0, "**No similar exam found.** No archived exam matches these filters.")
+        return Outcome("no_match", empty, ts, None, 0, tr("no_match_filters", lang))
     thr = res["dataset"].map(guard.sim_threshold).astype(float)
     above = res["score"].astype(float).to_numpy() >= thr.to_numpy()
     keep = res[above].copy()
     if keep.empty:
         top = res.iloc[0]
-        msg = (f"**No similar exam found.** The closest exam in the selected archive scores {float(top['score']):.3f}, "
-               f"below the calibrated similarity threshold of {guard.sim_threshold(top['dataset']):.3f} for "
-               f"{top['dataset']}. No results are shown.")
+        msg = tr("no_match_threshold", lang, s=float(top["score"]), thr=guard.sim_threshold(top["dataset"]),
+                 ds=top["dataset"])
         return Outcome("no_match", empty, ts, float(top["score"]), len(res), msg)
     # Accounting against the plain top-k (the k most similar images, before threshold and diversification):
     # each of them is shown, hidden (below its archive's threshold) or left out (a repeat of a patient shown).
@@ -182,9 +183,8 @@ def guarded_search(index, guard: Guard, query: np.ndarray, k: int = 5, datasets=
     n = len(plain)
     parts = []
     if hidden:
-        parts.append(f"{hidden} of the {n} most similar images {'is' if hidden == 1 else 'are'} below the similarity "
-                     f"threshold of {'its' if hidden == 1 else 'their'} archive and hidden.")
+        parts.append(tr("hidden_one" if hidden == 1 else "hidden_many", lang, h=hidden, n=n))
     if left_out:
-        parts.append(left_out_message(left_out, n, continued))
+        parts.append(left_out_message(left_out, n, continued, lang))
     msg = " ".join(parts)
     return Outcome("ok", keep.reset_index(drop=True), ts, float(res.iloc[0]["score"]), hidden, msg, left_out)
