@@ -1,4 +1,4 @@
-"""WCAG 2 contrast ratios of the site's and the web demo's colour pairs (teal accent), light and dark.
+"""WCAG 2 contrast ratios of the site's, the web demo's and the Gradio app's colour pairs (teal accent), light and dark.
 
 Text needs >= 4.5:1; focus rings and other non-text indicators need >= 3:1 against what they sit on. Focus rings are
 drawn 2 px outside the focused element (outline-offset), so they sit on the page background or a surface, also around
@@ -29,8 +29,40 @@ def ratio(a: str, b: str) -> float:
     return (la + 0.05) / (lb + 0.05)
 
 
+# The Gradio app (simirad.app.THEME): its primary button, and the accent of checkboxes and sliders, on the page.
+GRADIO_TEXT = [("button_primary_text_color", "button_primary_background_fill"),
+               ("button_primary_text_color", "button_primary_background_fill_hover")]
+GRADIO_NON_TEXT = [("color_accent", "background_fill_primary"), ("button_primary_background_fill", "background_fill_primary")]
+NAMED = {"white": "#ffffff", "black": "#000000"}
+
+
+def gradio_colour(theme, name: str, dark: bool) -> str:
+    """Resolve a Gradio theme variable ("*primary_700", "white", "#0f766e") to a hex colour."""
+    value = (getattr(theme, name + "_dark", None) if dark else None) or getattr(theme, name)
+    while isinstance(value, str) and value.startswith("*"):
+        ref = value[1:]
+        value = (getattr(theme, ref + "_dark", None) if dark else None) or getattr(theme, ref)
+    return NAMED.get(value, value)
+
+
+def gradio_rows():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from simirad.app import THEME
+    for dark in (False, True):
+        for pairs, need, kind in ((GRADIO_TEXT, 4.5, "text"), (GRADIO_NON_TEXT, 3.0, "non-text")):
+            for fg, bg in pairs:
+                yield (f"gradio-{'dark' if dark else 'light'}", kind, fg, bg,
+                       gradio_colour(THEME, fg, dark), gradio_colour(THEME, bg, dark), need)
+
+
 def main() -> int:
     bad = 0
+    for theme, kind, fg, bg, a, b, need in gradio_rows():
+        r = ratio(a, b)
+        bad += r < need
+        print(f"{theme:12s} {kind:8s} {fg} ({a}) on {bg} ({b}) {r:5.2f}:1 {'ok' if r >= need else 'FAIL'}")
     for theme, p in PALETTES.items():
         for pairs, need, kind in ((TEXT, 4.5, "text"), (NON_TEXT, 3.0, "non-text")):
             for fg, bg in pairs:

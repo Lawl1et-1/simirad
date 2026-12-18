@@ -34,7 +34,7 @@ from .embed import Encoder, get_encoder
 from .explain import SimilarityExplainer, overlay
 from .guard import (GUARD_FILE, Guard, Outcome, diversify, guarded_search, knn_type_scores, left_out_message,
                     type_refusal)
-from .i18n import LANGS, STRINGS, DATASET_NAMES_FR, findings as tr_findings, finding as tr_finding, normalize, tr
+from .i18n import LANGS, STRINGS, DATASET_NAMES_FR, count, dec, findings as tr_findings, finding as tr_finding, normalize, tr
 from .index import SimiIndex, index_dir
 from .region import RegionIndex, box_to_cells, cell_features, cells_to_box, draw_box
 from .region import supports as region_supported
@@ -50,7 +50,16 @@ REPORT_FIELDS = (("indication", "sec_indication"), ("comparison", "sec_compariso
 TABLE_COLUMNS = ["rank", "score", "dataset", "institution", "view", "finding_labels", "label", "patient_id",
                  "study_id", "item_id"]
 DISPLAY_SIZE = 512  # longest side of result images
-THEME = gr.themes.Default(primary_hue="teal")  # same accent as the project page and the browser demo
+# Same teal accent as the project page and the browser demo. Gradio's default primary button (white on teal-500) is
+# only 2.5:1, so buttons use teal-700/800 (white text >= 4.5:1) and the accent of checkboxes and sliders teal-600
+# (>= 3:1 on white); scripts/contrast.py checks these pairs.
+THEME = gr.themes.Default(primary_hue="teal").set(
+    button_primary_background_fill="*primary_700", button_primary_background_fill_dark="*primary_700",
+    button_primary_background_fill_hover="*primary_800", button_primary_background_fill_hover_dark="*primary_800",
+    button_primary_border_color="*primary_700", button_primary_border_color_dark="*primary_700",
+    button_primary_border_color_hover="*primary_800", button_primary_border_color_hover_dark="*primary_800",
+    button_primary_text_color="white", button_primary_text_color_dark="white",
+    color_accent="*primary_600")
 EMBED_ORIGINS = ("https://lawl1et-1.github.io",)  # pages allowed to switch the theme of an embedded app
 
 
@@ -230,7 +239,7 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: lis
     cards = []
     for i, ((_, r), img) in enumerate(zip(results.iterrows(), images)):
         ds = _text(r, "dataset")
-        head = (f"#{int(r['rank'])} &middot; {escape(score_label)} {float(r['score']):.3f} &middot; "
+        head = (f"#{int(r['rank'])} &middot; {escape(score_label)} {dec(r['score'], 3, lang)} &middot; "
                 f"{escape(dataset_name(ds, lang))}")
         meta_bits = [b for b in (_text(r, "institution") + (f", {_text(r, 'country')}" if _text(r, "country") else ""),
                                  _view(r, lang), f"{_text(r, 'sex')} {_text(r, 'age')}".strip(),
@@ -344,7 +353,7 @@ class SimiRadService:
         if datasets:
             meta = meta[meta["dataset"].isin(datasets)]
         counts = pd.Series([f for s in meta["finding_labels"] for f in split_findings(s)]).value_counts()
-        return [(f"{tr_finding(f, lang)} ({counts[f]:,})", f) for f in VOCAB if f in counts]
+        return [(f"{tr_finding(f, lang)} ({count(counts[f], lang)})", f) for f in VOCAB if f in counts]
 
     def label_choices(self, datasets: list[str] | None) -> list[str]:
         lc = self.label_counts
@@ -449,8 +458,7 @@ class SimiRadService:
         counts = meta["dataset"].value_counts()
         inst = meta.groupby("dataset")["institution"].first() if "institution" in meta else {}
         n_reports = int((meta.get("report", pd.Series(dtype=str)).astype(str).str.len() > 0).sum())
-        sep = " " if normalize(lang) == "fr" else ","
-        num = lambda n: f"{n:,}".replace(",", sep)  # noqa: E731
+        num = lambda n: count(n, lang)  # noqa: E731
         rows = "\n".join(f"| {dataset_name(d, lang)} | {inst[d] if d in inst else ''} | {num(n)} |"
                          for d, n in counts.items())
         md = (tr("about_archive", lang, n=num(len(self.index)), s=len(counts), r=num(n_reports)) + "\n\n"
@@ -458,7 +466,7 @@ class SimiRadService:
         if self.guard is None:
             md += tr("about_guard_off", lang) + "\n\n"
         else:
-            sims = ", ".join(f"{dataset_name(d, lang)} {t:.3f}" for d, t in sorted(self.guard.sim_thresholds.items()))
+            sims = ", ".join(f"{dataset_name(d, lang)} {dec(t, 3, lang)}" for d, t in sorted(self.guard.sim_thresholds.items()))
             md += tr("about_guard", lang, types=self.guard.supported_types(lang), thr=self.guard.type_threshold,
                      k=self.guard.k, sims=sims, alpha=self.guard.alpha) + "\n\n"
         md += tr("about_model", lang, name=self.encoder.name, dim=self.encoder.dim, itype=self.index.index_type)
@@ -555,7 +563,7 @@ def view_outputs(service: SimiRadService, view: ResultView, heatmaps: bool = Fal
     elif heatmaps and 0 < service.heat_max < len(res):
         summary += "  \n_" + tr("heat_limited", lang, n=service.heat_max) + "_"
     cards = render_cards(res, view.images, service.overlays(view) if heatmaps else None, view.score_label, lang)
-    gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(view.images, res.iterrows())]
+    gallery_items = [(im, f"#{r['rank']} {dec(r['score'], 3, lang)} · {r['label']}") for im, (_, r) in zip(view.images, res.iterrows())]
     tab = res.assign(score=res["score"].astype("float64").round(4)).reindex(columns=TABLE_COLUMNS, fill_value="")
     return summary, cards, gallery_items, tab
 

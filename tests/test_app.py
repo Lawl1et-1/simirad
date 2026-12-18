@@ -241,7 +241,7 @@ def test_cards_and_messages_in_french():
     assert "Pas de compte rendu dans cette source" in html and "<b>Constatations:</b>" in html
     assert "Anomalies : épanchement pleural; masse" in html and "vue de face" in html
     assert "alt='Examen retrouvé 1, radiographie thoracique de face, IU X-Ray (Open-i)" in html
-    assert "Mild cardiomegaly" in html and "similarité 0.912" in html     # reports stay as written
+    assert "Mild cardiomegaly" in html and "similarité 0,912" in html     # reports stay as written; decimal comma
 
 
 def test_every_string_exists_in_both_languages_with_the_same_placeholders():
@@ -328,3 +328,12 @@ def test_hosted_bundle_loads_without_dataset_files(tmp_path, monkeypatch):
     assert "Online demo" in service.describe("en") and "Montgomery" in service.describe("en")
     assert app.hosted_examples(tmp_path) == [(str(tmp_path / "examples" / "a.png"), {"en": "A", "fr": "B"})]
     assert "not been evaluated" in app._in_lang(service.text_note, "en")
+
+
+def test_french_number_typography():
+    from simirad.i18n import count, dec, tr
+
+    assert dec(0.9123, 3, "fr") == "0,912" and dec(0.9123, 3, "en") == "0.912"
+    assert count(14579, "fr") == "14\u202f579" and count(14579, "en") == "14,579"
+    msg = tr("unsupported", "fr", k=10, ts=0.5773, thr=0.8595, types="radiographie thoracique")
+    assert "0,577" in msg and "0,860" in msg and "0.577" not in msg

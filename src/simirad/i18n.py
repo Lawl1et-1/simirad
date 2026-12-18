@@ -7,6 +7,8 @@ The text encoder only understands English, which the French UI says next to the 
 
 from __future__ import annotations
 
+import string
+
 LANGS = ("en", "fr")
 
 STRINGS: dict[str, dict[str, str]] = {
@@ -236,11 +238,15 @@ STRINGS: dict[str, dict[str, str]] = {
     "about_hosted": {
         "en": "**Online demo.** Images: IU X-Ray (Indiana University, Open-i / U.S. National Library of Medicine, CC "
               "BY-NC-ND 4.0), NIH ChestX-ray14 (NIH Clinical Center), Kermany et al. (CC BY 4.0), shown downscaled. "
+              "The unsupported-image example is a DermaMNIST test image (MedMNIST v2, Yang et al. 2023, from "
+              "HAM10000, Tschandl et al. 2018; CC BY-NC 4.0). "
               "The Montgomery and Shenzhen TB sets are not in the online demo: their terms do not allow sharing "
               "them outside a research group.",
         "fr": "**Démo en ligne.** Images : IU X-Ray (Indiana University, Open-i / U.S. National Library of Medicine, "
               "CC BY-NC-ND 4.0), NIH ChestX-ray14 (NIH Clinical Center), Kermany et al. (CC BY 4.0), affichées en "
-              "taille réduite. Les jeux de tuberculose de Montgomery et Shenzhen ne sont pas dans la démo en ligne : "
+              "taille réduite. L'exemple d'image non prise en charge est une image de test de DermaMNIST (MedMNIST "
+              "v2, Yang et al. 2023, issue de HAM10000, Tschandl et al. 2018 ; CC BY-NC 4.0). "
+              "Les jeux de tuberculose de Montgomery et Shenzhen ne sont pas dans la démo en ligne : "
               "leurs conditions interdisent de les partager hors d'un groupe de recherche."},
 }
 
@@ -260,10 +266,40 @@ def normalize(lang: str | None) -> str:
     return lang if lang in LANGS else "en"
 
 
+class _Formatter(string.Formatter):
+    """str.format with French number typography: {x:.3f} -> 0,912 and {n:,} -> 14 579 (narrow no-break space)."""
+
+    def __init__(self, lang: str):
+        super().__init__()
+        self.lang = lang
+
+    def format_field(self, value, format_spec):
+        out = super().format_field(value, format_spec)
+        if self.lang == "fr" and isinstance(value, (int, float)) and not isinstance(value, bool):
+            if "," in format_spec:
+                out = out.replace(",", "\u202f")
+            if format_spec.endswith(("f", "%")):
+                out = out.replace(".", ",")
+        return out
+
+
 def tr(key: str, lang: str | None = "en", **values) -> str:
     entry = STRINGS[key]
-    text = entry.get(normalize(lang)) or entry["en"]
-    return text.format(**values) if values else text
+    lang = normalize(lang)
+    text = entry.get(lang) or entry["en"]
+    return _Formatter(lang).format(text, **values) if values else text
+
+
+def dec(x: float, digits: int, lang: str | None) -> str:
+    """A number with `digits` decimals, with a decimal comma in French."""
+    out = f"{float(x):.{digits}f}"
+    return out.replace(".", ",") if normalize(lang) == "fr" else out
+
+
+def count(n: int, lang: str | None) -> str:
+    """14,579 in English, 14 579 (narrow no-break space) in French."""
+    out = f"{int(n):,}"
+    return out.replace(",", "\u202f") if normalize(lang) == "fr" else out
 
 
 def finding(name: str, lang: str | None) -> str:
