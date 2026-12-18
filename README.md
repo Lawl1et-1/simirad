@@ -21,7 +21,7 @@ them"). **It never diagnoses**, and the retrieved reports belong to other, archi
 exams with a report are listed first and keep their similarity rank. IU X-Ray: Indiana University Chest X-ray Collection, Open-i /
 U.S. National Library of Medicine, [CC BY-NC-ND 4.0](http://creativecommons.org/licenses/by-nc-nd/4.0/). NIH
 ChestX-ray14: NIH Clinical Center, https://nihcc.app.box.com/v/ChestXray-NIHCC (Wang et al., CVPR 2017). Kermany et
-al. (CC BY 4.0) and DermaMNIST (MedMNIST, CC BY 4.0) in the example strip. Shown downscaled.</sub>
+al. (CC BY 4.0) and DermaMNIST (MedMNIST v2, from HAM10000; CC BY-NC 4.0) in the example strip. Shown downscaled.</sub>
 
 ## The archive: five chest X-ray sources, five institutions
 
@@ -485,7 +485,8 @@ follows. `simirad-build-web` builds it step by step (`--step export|validate|gua
   as float16 and cast to float32 inside the graph, so the arithmetic stays float32 (image 173 MB, text 220 MB). The
   smaller variants were rejected on precision: weight-only int8 gave PyTorch's top-1 result for only 96% of 398
   validation images (image) and 94% of 328 text queries, and dynamic int8 for 65%
-  ([results/web_models.md](results/web_models.md), [results/web_text_variants.md](results/web_text_variants.md)).
+  ([results/web_variants.md](results/web_variants.md), [results/web_models.md](results/web_models.md),
+  [results/web_text_variants.md](results/web_text_variants.md)).
 - **Same input as the Python app, bit for bit.** The page decodes PNG itself with Pillow's mode conversions and
   reimplements Pillow's bicubic resampler and the float32 normalization: all 101 test files (every source, 16-bit,
   palette, interlaced, EXIF-rotated PNG, JPEG, WebP, GIF, BMP) give a bit-identical model input in Chrome
@@ -513,7 +514,7 @@ follows. `simirad-build-web` builds it step by step (`--step export|validate|gua
   WebGPU, one to three minutes with WebAssembly). That setting passes the held-out deletion test in 91% of 160 pairs
   ([results/explain_check_grid5.md](results/explain_check_grid5.md)).
 - **Downloads.** The first visit fetches about 204 MB (image model and archive index), which the browser keeps (Cache
-  Storage); the text model only when a typed text is searched (the finding quick picks need none), the region features
+  Storage), plus ONNX Runtime from the jsDelivr CDN (15 MB for WebAssembly, 30 MB with WebGPU, before compression); the text model only when a typed text is searched (the finding quick picks need none), the region features
   only for a region search. DICOM upload is left to the local app.
 
 ## Setup

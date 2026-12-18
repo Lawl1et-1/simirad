@@ -159,12 +159,12 @@
     <div class="demo-head">
       <h2 id="demo-title"><span class="en">Try it</span><span class="fr" lang="fr">Essayez-le</span></h2>
       <p class="en">The full app, running entirely in your browser on the 14,579 public images from three institutions.
-        The first visit downloads the model and the archive index (about 204 MB), which your browser keeps for the next
-        visits. <strong>Your images never leave your device</strong>: they are decoded and embedded here, and nothing you
+        The first visit downloads the model and the archive index (about 204 MB, plus 15 to 30 MB for ONNX Runtime from a
+        CDN), which your browser keeps for the next visits. <strong>Your images never leave your device</strong>: they are decoded and embedded here, and nothing you
         upload or type is sent anywhere. Pick an example or upload a chest X-ray, then press <em>Find similar exams</em>.</p>
       <p class="fr" lang="fr">L'application complète, qui tourne entièrement dans votre navigateur, avec les 14 579 images
         publiques de trois établissements. La première visite télécharge le modèle et l'index de l'archive (environ
-        204 Mo), que votre navigateur garde pour les visites suivantes. <strong>Vos images ne quittent jamais votre
+        204 Mo, plus 15 à 30 Mo pour ONNX Runtime depuis un CDN), que votre navigateur garde pour les visites suivantes. <strong>Vos images ne quittent jamais votre
         appareil</strong> : elles sont décodées et analysées ici, et rien de ce que vous déposez ou tapez n'est envoyé.
         Choisissez un exemple ou déposez une radiographie thoracique, puis appuyez sur
         <em>Trouver des examens similaires</em>.</p>
@@ -188,9 +188,9 @@
     <div class="grid">
       <div class="card">
         <h3><span class="en">Similar exams, with their reports</span><span class="fr" lang="fr">Des examens similaires, avec leurs comptes rendus</span></h3>
-        <p class="en">A chest X-ray (PNG, JPG or DICOM, anonymized on read) returns the most similar archived exams,
+        <p class="en">A chest X-ray (PNG or JPG; DICOM too in the local app, anonymized on read) returns the most similar archived exams,
           each next to its report when the source has one, with institution, view, age, sex and normalized findings.</p>
-        <p class="fr" lang="fr">Une radiographie thoracique (PNG, JPG ou DICOM, anonymisé à la lecture) renvoie les examens
+        <p class="fr" lang="fr">Une radiographie thoracique (PNG ou JPG ; DICOM aussi dans l'application locale, anonymisé à la lecture) renvoie les examens
           archivés les plus similaires, chacun à côté de son compte rendu quand la source en a un, avec établissement,
           vue, âge, sexe et anomalies normalisées.</p>
       </div>
@@ -224,7 +224,7 @@
     <h2 id="how-title"><span class="en">How it works</span><span class="fr" lang="fr">Fonctionnement</span></h2>
     <ol class="steps">
       <li><span class="en">The guard checks that the query looks like a chest X-ray from the archive (mean similarity to its 10 nearest images).</span><span class="fr" lang="fr">Le garde-fou vérifie que la requête ressemble à une radiographie thoracique de l'archive (similarité moyenne avec ses 10 images les plus proches).</span></li>
-      <li><span class="en">BiomedCLIP's image encoder turns the image into a 512-dimensional vector; FAISS finds the closest archived vectors (cosine similarity).</span><span class="fr" lang="fr">L'encodeur d'images de BiomedCLIP transforme l'image en un vecteur de dimension 512 ; FAISS retrouve les vecteurs archivés les plus proches (similarité cosinus).</span></li>
+      <li><span class="en">BiomedCLIP's image encoder turns the image into a 512-dimensional vector; an exact search (FAISS in the local app, JavaScript in the browser) finds the closest archived vectors (cosine similarity).</span><span class="fr" lang="fr">L'encodeur d'images de BiomedCLIP transforme l'image en un vecteur de dimension 512 ; une recherche exacte (FAISS dans l'application locale, JavaScript dans le navigateur) retrouve les vecteurs archivés les plus proches (similarité cosinus).</span></li>
       <li><span class="en">Matches below their archive's calibrated similarity threshold are hidden, and at most one image per patient is kept.</span><span class="fr" lang="fr">Les correspondances sous le seuil calibré de leur archive sont masquées, et au plus une image par patient est gardée.</span></li>
       <li><span class="en">Each result is shown as a card: the image, its report, institution, view and normalized findings.</span><span class="fr" lang="fr">Chaque résultat s'affiche sous forme de fiche : l'image, son compte rendu, l'établissement, la vue et les anomalies normalisées.</span></li>
     </ol>
@@ -259,7 +259,7 @@
         <tr><td><span class="en">Is a medical encoder better than an ImageNet one?</span><span class="fr" lang="fr">Un encodeur médical fait-il mieux qu'un encodeur ImageNet ?</span></td>
             <td><span class="en">Yes, modestly: BiomedCLIP 0.548 vs ResNet50 0.518 mean same-institution mAP, with smaller drops across hospitals.</span><span class="fr" lang="fr">Oui, modestement : BiomedCLIP 0,548 contre ResNet50 0,518 de mAP moyenne dans un même établissement, avec des pertes plus faibles d'un hôpital à l'autre.</span></td></tr>
         <tr><td><span class="en">Do the heatmaps explain the score?</span><span class="fr" lang="fr">Les cartes expliquent-elles le score ?</span></td>
-            <td><span class="en">Hiding the hottest regions lowers the similarity more than hiding random ones in 96% of 160 held-out validation pairs (Grad-CAM failed the same test and is not used).</span><span class="fr" lang="fr">Masquer les zones les plus chaudes fait plus baisser la similarité que masquer des zones au hasard pour 96 % de 160 paires de validation mises de côté (Grad-CAM a échoué au même test et n'est pas utilisé).</span></td></tr>
+            <td><span class="en">Hiding the hottest regions lowers the similarity more than hiding random ones in 96% of 160 held-out validation pairs (Grad-CAM failed the same test and is not used). The browser demo uses a coarser 5 × 5 grid to stay fast: 91%.</span><span class="fr" lang="fr">Masquer les zones les plus chaudes fait plus baisser la similarité que masquer des zones au hasard pour 96 % de 160 paires de validation mises de côté (Grad-CAM a échoué au même test et n'est pas utilisé). La démo du navigateur utilise une grille plus grossière de 5 × 5 pour rester rapide : 91 %.</span></td></tr>
         <tr><td><span class="en">Does text search work?</span><span class="fr" lang="fr">La recherche texte fonctionne-t-elle ?</span></td>
             <td><span class="en">Weakly: mean AP 0.23 vs 0.15 by chance within one source; best for effusion and tuberculosis, at chance for atelectasis, emphysema and nodules.</span><span class="fr" lang="fr">Faiblement : AP moyenne 0,23 contre 0,15 au hasard au sein d'une source ; meilleure pour l'épanchement pleural et la tuberculose, au niveau du hasard pour l'atélectasie, l'emphysème et les nodules.</span></td></tr>
         <tr><td><span class="en">Does the browser demo give the Python app's answers?</span><span class="fr" lang="fr">La démo du navigateur donne-t-elle les réponses de l'application Python ?</span></td>
@@ -297,12 +297,14 @@
       copies with attribution, downloaded by your browser from the dataset repo
       <a href="https://huggingface.co/datasets/Lawl1et-1/simirad-archive">Lawl1et-1/simirad-archive</a>. Its guard was
       recalibrated for that archive and for the browser model. The data card lists citations, checksums, splits,
-      data-quality checks and known biases.</p>
+      data-quality checks and known biases. The example of an unsupported image is a DermaMNIST test image (MedMNIST v2,
+      from HAM10000; CC BY-NC 4.0).</p>
     <p class="fr" lang="fr">La démo en ligne contient toutes les images dont les conditions le permettent : 14 579 des
       15 121 images archivées, en copies réduites avec attribution, que votre navigateur télécharge depuis le dépôt de
       données <a href="https://huggingface.co/datasets/Lawl1et-1/simirad-archive">Lawl1et-1/simirad-archive</a>. Son
       garde-fou a été recalibré pour cette archive et pour le modèle du navigateur. La fiche des données liste les
-      citations, sommes de contrôle, découpages, contrôles de qualité et biais connus.</p>
+      citations, sommes de contrôle, découpages, contrôles de qualité et biais connus. L'exemple d'image non prise en
+      charge est une image de test de DermaMNIST (MedMNIST v2, issue de HAM10000 ; CC BY-NC 4.0).</p>
   </section>
 
   <section id="run" aria-labelledby="run-title">

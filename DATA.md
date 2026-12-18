@@ -41,13 +41,17 @@ image whose terms allow a public, non-commercial demo**: IU X-Ray (6,732), NIH C
 (JPEG, longest side 256 px) and as the 224 px letterboxed images their embeddings were computed from (PNG, used for
 the heatmaps), with their metadata and reports, without local file paths; the dataset card attributes every source.
 
+- **One DermaMNIST image** (MedMNIST v2, derived from HAM10000; CC BY-NC 4.0) is published as the demo's example of an
+  image the guard refuses (`web/examples/unsupported_dermoscopy_example.png`), with attribution in the dataset card and
+  the demo's About text.
 - **Montgomery and Shenzhen are not published.** NLM asks not to share these sets outside a research group, so
   they stay in the local app.
 - **IU X-Ray** is CC BY-NC-ND 4.0: the demo is non-commercial and shows the images and reports unmodified apart
   from format and size (CC 4.0 allows such technical changes). Heatmap overlays and region outlines are drawn in the
   visitor's browser, on request, and are not published as files.
 - **Nothing flows back.** The demo runs in the visitor's browser: uploaded images and typed text are processed on the
-  device and never sent anywhere; the only network traffic is the download of this public archive and the models.
+  device and never sent anywhere; the only network traffic is the download of this public archive, the models and
+  the ONNX Runtime library (from the jsDelivr CDN).
 - The demo's guard is **recalibrated** on the validation splits of the three public sources
   ([results/guard_public.md](results/guard_public.md)), then on the browser model's embeddings of the same images
   ([results/web_guard.md](results/web_guard.md)).
