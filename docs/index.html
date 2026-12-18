@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SimiRad: find similar past chest X-ray exams</title>
+<meta name="description" content="Research demo of content-based retrieval for chest X-rays: the most similar archived exams from five institutions, each shown with its report. Not a medical device.">
+<style>
+  :root {
+    --bg: #ffffff; --text: #1f2328; --muted: #57606a; --line: #d8dee4; --soft: #f6f8fa;
+    --link: #b33a0a; --code-bg: #f3f4f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1115; --text: #e6e8eb; --muted: #a8afb8; --line: #30363d; --soft: #161a20;
+            --link: #ff9a5c; --code-bg: #1b2028; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  main, header, footer { max-width: 960px; margin: 0 auto; padding: 0 24px; }
+  header { padding-top: 48px; }
+  h1 { font-size: 2.1rem; line-height: 1.15; margin: 0 0 .35rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.35rem; line-height: 1.25; margin: 2.6rem 0 .8rem; }
+  p, ul { margin: 0 0 1rem; }
+  ul { padding-left: 1.2rem; }
+  li { margin: .3rem 0; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 2px; }
+  .lede { font-size: 1.15rem; color: var(--muted); margin-bottom: 1rem; max-width: 46em; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 1.4rem; padding: 0; list-style: none; }
+  .note { border: 1px solid var(--line); background: var(--soft); border-radius: 8px; padding: 12px 16px;
+          font-size: .95rem; max-width: 52em; }
+  figure { margin: 1.6rem 0; }
+  figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+  figcaption { font-size: .85rem; color: var(--muted); margin-top: .5rem; }
+  .pair { display: grid; grid-template-columns: 1fr; gap: 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; margin: .4rem 0 1rem; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  pre { background: var(--code-bg); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: .88rem;
+        line-height: 1.5; }
+  code { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+  p code, li code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: .9em; }
+  footer { margin-top: 3.5rem; padding-top: 18px; padding-bottom: 40px; border-top: 1px solid var(--line);
+           font-size: .88rem; color: var(--muted); }
+  footer strong { color: var(--text); }
+  @media (min-width: 760px) { h1 { font-size: 2.5rem; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>SimiRad</h1>
+  <p class="lede">Find similar past chest X-ray exams in a multi-institution archive, each shown with its report.
+    A research demo of content-based image retrieval for radiology.</p>
+  <ul class="links">
+    <li><a href="https://github.com/Lawl1et-1/simirad">Code on GitHub</a></li>
+    <li><a href="https://github.com/Lawl1et-1/simirad#readme">README: full results and usage</a></li>
+    <li><a href="https://github.com/Lawl1et-1/simirad/blob/main/DATA.md">Data card: sources, licences, checks</a></li>
+  </ul>
+  <p class="note"><strong>Research prototype, not a medical device.</strong> SimiRad assists a radiologist by showing
+    past cases that look like the current one. It does not diagnose, and every report it shows belongs to another,
+    archived patient.</p>
+</header>
+
+<main>
+  <figure>
+    <img src="assets/results.jpg" width="1400" height="900"
+         alt="SimiRad at a desktop width: a frontal chest X-ray query on the left, under a strip of example queries; on the right, the most similar archived exams as cards, each with its image, similarity score, institution, view, report and normalized findings.">
+    <figcaption>A held-out IU X-Ray query and its most similar archived exams. Exams that have a report are listed
+      first; each keeps its similarity rank. Images: IU X-Ray (Indiana University, Open-i / U.S. National Library of
+      Medicine, <a href="https://creativecommons.org/licenses/by-nc-nd/4.0/">CC BY-NC-ND 4.0</a>), NIH ChestX-ray14
+      (NIH Clinical Center), Kermany et al. (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>),
+      DermaMNIST (MedMNIST, CC BY 4.0). Shown downscaled.</figcaption>
+  </figure>
+
+  <h2>What it does</h2>
+  <ul>
+    <li>Takes a chest X-ray (PNG, JPG or DICOM, anonymized on read) and returns the most similar exams from a
+      15,121-image archive drawn from five institutions in the USA and China.</li>
+    <li>Shows each result next to its radiology report or clinical note when the source has one, with its
+      institution, view, age and sex when known, and findings normalized to one vocabulary.</li>
+    <li>Refuses what it should not answer: an image that is not a chest X-ray ("Unsupported image type"), or a query
+      with no close enough match in the selected archive ("No similar exam found"). Both thresholds are calibrated on
+      held-out validation images.</li>
+    <li>Filters by source and by finding, and shows at most one image per patient so follow-ups of one person do not
+      fill the list.</li>
+  </ul>
+
+  <figure>
+    <img src="assets/main.jpg" width="1100" height="760"
+         alt="SimiRad's start screen at a laptop width: title and tagline, a strip of five labelled example queries including an unsupported dermoscopy photo for the guard demo, the query upload area, and a short explanation of what will appear on the right.">
+    <figcaption>The start screen at a laptop width. The last example is a dermoscopy photo: the guard refuses it as an
+      unsupported image type.</figcaption>
+  </figure>
+
+  <h2>Key results</h2>
+  <p>Measured on held-out test queries; validation splits are used only for calibration and model selection.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Question</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>Does it refuse non-chest-X-ray images?</td>
+          <td>6 unsupported image types, 4,556 images: 0 accepted (AUROC 1.000 for each type). 99.7% to 100% of
+            genuine held-out chest X-rays pass the check.</td></tr>
+      <tr><td>Does retrieval hold up in another hospital?</td>
+          <td>For a similar population, mostly: searching Montgomery's archive with Shenzhen queries costs 0.037 mAP
+            [0.019, 0.056], and IU X-Ray with NIH queries 0.036 [0.029, 0.044]. Adult queries in a pediatric archive
+            lose 0.21.</td></tr>
+      <tr><td>Is a medical image encoder better than an ImageNet one?</td>
+          <td>Yes, modestly: BiomedCLIP 0.548 vs ResNet50 0.518 mean same-institution mAP, and smaller drops across
+            hospitals.</td></tr>
+      <tr><td>MedMNIST benchmark (ChestMNIST, PneumoniaMNIST)</td>
+          <td>Macro P@10 0.623 and mAP 0.548 for BiomedCLIP, vs 0.594 and 0.513 for ResNet50 (chance 0.432).</td></tr>
+      <tr><td>Does fine-tuning on one hospital help?</td>
+          <td>A little for adults (+0.008 to +0.009 mAP), not for children (-0.016), so the app keeps the zero-shot
+            model.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>Confidence intervals come from patient-clustered bootstrap resampling. The README has every table, including
+    per-finding results and robustness to rotation, contrast and compression.</p>
+
+  <h2>Why there is no live demo on this page</h2>
+  <p>GitHub Pages serves static files, and SimiRad needs a Python server with the BiomedCLIP model and a FAISS
+    index. The archive itself cannot be redistributed either: IU X-Ray is non-commercial and no-derivatives, and the
+    NLM tuberculosis sets ask not to share their images outside a research group. So the app runs on your machine;
+    every source is downloaded from its publisher and checked against the publisher's checksum.</p>
+
+  <h2>Run it locally</h2>
+  <p>Python 3.11. Install a PyTorch build for your hardware first, then:</p>
+<pre><code>git clone https://github.com/Lawl1et-1/simirad && cd simirad
+python -m venv .venv &amp;&amp; .venv\Scripts\activate      # Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+simirad-prepare     # download + verify every source, convert to one schema
+simirad-embed       # BiomedCLIP (and ResNet50 baseline) embeddings
+simirad-index       # one FAISS index over all sources
+simirad-calibrate   # guard thresholds from the validation splits
+simirad-app         # http://127.0.0.1:7860</code></pre>
+  <p>Edit the <code>cache:</code> paths in <code>config.yaml</code> first: downloads, model weights and temporary
+    files all go there. A GPU helps for embedding; searching is fast on a CPU.</p>
+
+  <h2>Data and licences</h2>
+  <div class="scroll">
+  <table>
+    <thead><tr><th>Source</th><th>Institution</th><th class="num">Archive images</th><th>Text</th><th>Terms</th></tr></thead>
+    <tbody>
+      <tr><td>IU X-Ray (Open-i)</td><td>Indiana University hospital network, USA</td><td class="num">6,732</td><td>full report</td><td>CC BY-NC-ND 4.0</td></tr>
+      <tr><td>NIH ChestX-ray14 (subset)</td><td>NIH Clinical Center, Bethesda, USA</td><td class="num">3,691</td><td>none</td><td>unrestricted, cite and acknowledge</td></tr>
+      <tr><td>Kermany pediatric</td><td>Guangzhou Women and Children's Medical Center, China</td><td class="num">4,156</td><td>none</td><td>CC BY 4.0</td></tr>
+      <tr><td>Montgomery TB</td><td>Montgomery County TB program, Maryland, USA</td><td class="num">101</td><td>clinical note</td><td>NLM: research use, no redistribution</td></tr>
+      <tr><td>Shenzhen TB</td><td>Shenzhen No.3 People's Hospital, China</td><td class="num">441</td><td>clinical note</td><td>NLM: research use, no redistribution</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p>No archive image is stored in the repository, and no Montgomery or Shenzhen image appears on this page. The
+    <a href="https://github.com/Lawl1et-1/simirad/blob/main/DATA.md">data card</a> lists citations, checksums,
+    splits, data-quality checks and known biases.</p>
+</main>
+
+<footer>
+  <p><strong>Research prototype, not a medical device.</strong> No regulatory clearance (CE/FDA); not validated for
+    clinical use; must not be used for diagnosis, treatment or triage. Retrieved reports and labels describe other
+    patients, not the query. Do not upload identifiable patient data; indexing a real hospital archive requires ethics
+    approval, a data-protection basis and anonymization.</p>
+  <p>Code under the MIT licence. Image encoder: BiomedCLIP (Microsoft). Data from the sources listed above, under
+    their own terms.</p>
+</footer>
+</body>
+</html>

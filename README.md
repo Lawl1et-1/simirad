@@ -7,6 +7,8 @@ clinical note** when the source has one, with its institution, view, normalized 
 It is meant to **assist** a radiologist ("show me past cases that look like this one, and what was reported for
 them"). **It never diagnoses**, and the retrieved reports belong to other, archived patients.
 
+Project page: **https://lawl1et-1.github.io/simirad/**
+
 > [!WARNING]
 > **Research prototype, not a medical device.** No regulatory clearance (CE/FDA); not validated for clinical use; must
 > not be used for diagnosis, treatment or triage. Retrieved reports and labels describe other patients. Indexing a
