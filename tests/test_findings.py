@@ -1,8 +1,9 @@
-"""Finding-based retrieval (findings.py)."""
+"""Finding-based retrieval (findings.py) and its use in the app ('Match predicted findings')."""
 
 import numpy as np
 import pandas as pd
 import torch
+from PIL import Image
 
 from simirad.findings import (K, SOURCE_FINDINGS, ArchiveEvidence, Split, confidence_thresholds, masked_bce, match_scores,
                               per_query_metrics, predicted_findings, soft_scores, source_mask)
@@ -108,3 +109,91 @@ def test_per_query_metrics_counts_only_sources_that_label_the_finding():
     assert np.isclose(m["AP"][0], (1 / 1 + 2 / 3) / 2)
     disc = 1 / np.log2(np.arange(2, 4))
     assert np.isclose(m["nDCG"][0], disc[0] / disc.sum())
+
+
+def _toy_service(tmp_path):
+    from conftest import make_toy_images
+
+    import simirad.app as app
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.index import SimiIndex
+
+    enc = ToyEncoder(size=16)
+    images, labels = make_toy_images(n_per_class=10, size=32, seed=0)
+    paths = [str(tmp_path / f"{i}.png") for i in range(len(images))]
+    for im, path in zip(images, paths):
+        Image.fromarray(im).save(path)
+    finding = {"vertical": "Effusion", "horizontal": "No Finding", "blob": "Pneumonia"}
+    meta = pd.DataFrame({"item_id": [f"t{i}" for i in range(len(images))], "dataset": "nih_cxr14",
+                         "label": [finding[lab] for lab in labels], "report": "", "source": "", "image_path": paths,
+                         "store": "", "store_row": 0, "patient_id": [f"p{i}" for i in range(len(images))]})
+    idx = SimiIndex(enc.dim, model="toy")
+    idx.add(enc.encode(images), meta)
+    service = app.SimiRadService(load_config(), idx, enc, guard=None)
+    service.image_size = 32
+    return app, service, images
+
+
+class FakePredictor:
+    def __init__(self, confident):
+        self.conf = confident
+
+    def predict(self, emb):
+        p = np.full((1, K), 0.02, np.float32)
+        p[0, EFF] = 0.91
+        p[0, PNEU] = 0.12
+        return p
+
+    def confident(self, prob):
+        return list(self.conf)
+
+
+def test_app_matches_predicted_findings_and_says_so(tmp_path):
+    app, service, images = _toy_service(tmp_path)
+    blob = Image.fromarray(images[25])                                  # looks like the pneumonia exams
+    plain = app.search_view(service, blob, 5, diversified=False)
+    assert plain.mode == "image" and "Model estimate" not in plain.summary   # no classifier: nothing shown
+    service.finding_model = FakePredictor(["effusion"])
+    plain = app.search_view(service, blob, 5, diversified=False)
+    assert "Model estimate of this X-ray's findings (not a diagnosis): **effusion** 0.91" in plain.summary
+    matched = app.search_view(service, blob, 5, diversified=False, match_findings=True)
+    assert matched.mode == "keyword_image"
+    assert set(matched.results["label"]) == {"Effusion"}                 # exams with the predicted finding only
+    assert "Matched the findings the model predicts confidently" in matched.summary
+    service.finding_model = FakePredictor([])                                 # not confident: plain visual similarity
+    fallback = app.search_view(service, blob, 5, diversified=False, match_findings=True)
+    assert fallback.mode == "image" and "predicts no finding with confidence" in fallback.summary
+    fr = app.search_view(service, blob, 5, diversified=False, lang="fr")
+    assert "pas un diagnostic" in fr.summary and "0,91" in fr.summary
+
+
+def test_the_match_option_shows_only_with_a_classifier(tmp_path):
+    app, service, _ = _toy_service(tmp_path)
+    ui = app.build_ui(service)
+    assert not next(c for c in ui.blocks.values() if getattr(c, "elem_id", None) == "sr-match").visible
+    service.finding_model = FakePredictor(["effusion"])
+    ui = app.build_ui(service)
+    assert next(c for c in ui.blocks.values() if getattr(c, "elem_id", None) == "sr-match").visible
+
+
+def test_the_app_uses_a_saved_classifier_only_for_its_own_encoder(tmp_path):
+    import json
+
+    from simirad.app import attach_findings
+    from simirad.findings import Head
+
+    app, service, images = _toy_service(tmp_path)
+    for dim, name in ((service.encoder.dim, "same"), (4, "other")):
+        head = Head(np.zeros(dim), np.ones(dim))
+        torch.save({"state": head.state_dict(), "hidden": 0, "dim": dim, "vocab": VOCAB}, tmp_path / f"{name}_classifier.pt")
+        (tmp_path / f"{name}.json").write_text(json.dumps({"thresholds": {f: (0.5 if f == "effusion" else None)
+                                                                          for f in VOCAB}}), encoding="utf-8")
+    attach_findings(service.cfg, service, "other", tmp_path)            # trained on another model's embeddings
+    assert service.finding_model is None
+    attach_findings(service.cfg, service, "missing", tmp_path)          # never trained
+    assert service.finding_model is None
+    attach_findings(service.cfg, service, "same", tmp_path)
+    prob = service.finding_model.predict(service.encode_query(Image.fromarray(images[0])))[0]
+    assert prob.shape == (K,) and np.all((prob > 0) & (prob < 1))
+    assert service.finding_model.confident(prob) in ([], ["effusion"])

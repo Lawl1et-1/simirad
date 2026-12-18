@@ -16,3 +16,6 @@ indexes/
 *.dcm
 .gradio/
 
+
+# local tool settings
+.claude/

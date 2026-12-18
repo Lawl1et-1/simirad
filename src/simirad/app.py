@@ -36,10 +36,11 @@ from .guard import (GUARD_FILE, Guard, Outcome, diversify, guarded_search, knn_t
                     type_refusal)
 from .i18n import LANGS, STRINGS, DATASET_NAMES_FR, count, dec, findings as tr_findings, finding as tr_finding, normalize, tr
 from .index import SimiIndex, index_dir
-from .keyword import CONCEPTS, Evidence, KeywordIndex, KeywordResult, parse_query
+from .keyword import CONCEPTS, Evidence, KeywordIndex, KeywordResult, Query, parse_query
 from .region import RegionIndex, box_to_cells, cell_features, cells_to_box, draw_box
 from .region import supports as region_supported
 from .textsearch import DEFAULT_WEIGHT, LazyTextEncoder, fuse, quality_note
+from .vocab import VOCAB
 
 DATASET_NAMES = {"iu_xray": "IU X-Ray (Open-i)", "nih_cxr14": "NIH ChestX-ray14", "kermany": "Kermany pediatric",
                  "montgomery": "Montgomery TB", "shenzhen": "Shenzhen TB",
@@ -340,6 +341,8 @@ class SimiRadService:
         self.heat_seconds = int(app_cfg.get("heatmap_seconds_hint", 30))
         self.regions: RegionIndex | None = None   # set by load_service when region features exist
         self.text_encoder = None                   # set by load_service for BiomedCLIP (shared text/image space)
+        self.finding_model = None                  # finding classifier (findings.FindingPredictor), when trained
+        self._q_cache: tuple | None = None         # (image id, embedding) of the last query
         self.text_note: dict | str = ""            # per-language quality note (see textsearch.quality_note)
         self.text_short: dict | str = ""
         self.images_bytes: dict[int, bytes] | None = None   # hosted mode: display JPEGs by index id
@@ -412,8 +415,33 @@ class SimiRadService:
         return list(lc.index)
 
     def encode_query(self, image: Image.Image) -> np.ndarray:
-        # same preprocessing as the archive: aspect-preserving letterbox to a square, then the encoder
-        return self.encoder.encode([letterbox(image, self.image_size)])[0]
+        # same preprocessing as the archive: aspect-preserving letterbox to a square, then the encoder; the last
+        # query is kept, so the search and the finding estimate of one image share one pass of the model
+        if self._q_cache is not None and self._q_cache[0] is image:
+            return self._q_cache[1]
+        q = self.encoder.encode([letterbox(image, self.image_size)])[0]
+        self._q_cache = (image, q)
+        return q
+
+    def predicted_findings(self, image: Image.Image) -> tuple[np.ndarray, list[str]] | None:
+        """The finding classifier's probabilities for the query and its confident findings (None without one)."""
+        if self.finding_model is None:
+            return None
+        prob = self.finding_model.predict(self.encode_query(image))[0]
+        return prob, self.finding_model.confident(prob)
+
+    def run_predicted(self, image: Image.Image, k: int = 5, datasets=None, findings=None, diversified: bool = True,
+                      lang: str = "en") -> tuple[Outcome, KeywordResult | None, list[str]]:
+        """'Match predicted findings': the archived exams labelled with the findings the classifier predicts
+        confidently for the query (keyword evidence: labels, MeSH tags, report sentences), ranked by similarity to
+        it; with no confident finding, the plain image search (third value empty)."""
+        pred = self.predicted_findings(image)
+        confident = pred[1] if pred else []
+        if not confident:
+            return self.run(image, k, datasets, None, findings, diversified, lang), None, []
+        query = Query(", ".join(confident), include=list(confident), mode="any")
+        out, kres = self.run_keyword("", image, k, datasets, findings, "any", diversified, lang, parsed=query)
+        return out, kres, confident
 
     def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None, findings=None,
             diversified: bool = True, lang: str = "en") -> Outcome:
@@ -499,11 +527,12 @@ class SimiRadService:
         return Outcome("ok", res, ts, float(res["score"].max()), 0, msg, left_out)
 
     def run_keyword(self, text: str, image: Image.Image | None = None, k: int = 5, datasets=None, findings=None,
-                    mode: str = "all", diversified: bool = True, lang: str = "en") -> tuple[Outcome, KeywordResult]:
+                    mode: str = "all", diversified: bool = True, lang: str = "en",
+                    parsed: Query | None = None) -> tuple[Outcome, KeywordResult]:
         """Keyword search (keyword.py): archived exams whose labels or report name the query's findings. With an
         image, the image-type check runs and the matches are ranked by similarity to it within each evidence group
         (no similarity threshold: the keywords decide what matches)."""
-        query = parse_query(text)
+        query = parsed or parse_query(text)
         ts, sim, empty = float("nan"), None, self.index.meta.iloc[0:0]
         if not query.include:
             return Outcome("no_concept", empty, ts, None, 0, ""), KeywordResult(query, mode, [], {})
@@ -598,7 +627,7 @@ class ResultView:
 def search_view(service: SimiRadService, query: Image.Image | None, k: int, datasets=None, labels=None,
                 findings=None, diversified: bool = True, reports_first: bool = True, box=None, text: str | None = None,
                 weight: float = DEFAULT_WEIGHT, lang: str = "en", kw_mode: str = "all",
-                use_model: bool = False) -> ResultView:
+                use_model: bool = False, match_findings: bool = False) -> ResultView:
     """Run one search: region search when `box` is given (and region features exist); keyword search when `text`
     is given (alone or with the image), or the model-based text search instead when `use_model` (and the text
     encoder exists); else image search. With `reports_first`, exams that have a report are listed before those
@@ -618,6 +647,12 @@ def search_view(service: SimiRadService, query: Image.Image | None, k: int, data
     elif text:
         out, kres = service.run_keyword(text, query, k, datasets, findings, kw_mode, diversified, lang)
         return keyword_view(service, out, kres, query, bool(datasets or findings), reports_first, lang)
+    elif match_findings and service.finding_model is not None:
+        out, kres, confident = service.run_predicted(query, k, datasets, findings, diversified, lang)
+        if kres is not None:
+            return keyword_view(service, out, kres, query, bool(datasets or findings), reports_first, lang,
+                                extra_note=tr("pf_matched", lang, f=_names(confident, lang)))
+        extra = " " + tr("pf_fallback", lang)
     else:
         out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified,
                           lang=lang)
@@ -636,9 +671,29 @@ def search_view(service: SimiRadService, query: Image.Image | None, k: int, data
                + "  \n" + tr("labels_line", lang) + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
     if reordered:
         summary += "  \n" + tr("reordered", lang)
+    if mode == "image":
+        summary += predicted_line(service, query, lang)
     if out.message or extra:
         summary += f"  \n_{(out.message + extra).strip()}_"
     return ResultView(summary, res, images, query, mode=mode, score_label=label, lang=lang)
+
+
+def predicted_line(service: SimiRadService, query: Image.Image | None, lang: str) -> str:
+    """'  \nModel estimate of this X-ray's findings (not a diagnosis): **pneumonia** 0.98 · opacity 0.19' (markdown);
+    the three most probable findings, those the model is confident about in bold."""
+    pred = service.predicted_findings(query) if query is not None else None
+    if pred is None:
+        return ""
+    prob, confident = pred
+    top = [j for j in np.argsort(-prob)[:3] if prob[j] >= 0.05]
+    if not top:
+        return ""
+    def shown(p: float) -> str:   # two decimals; never "1.00": the model is never certain
+        return f"> {dec(0.99, 2, lang)}" if p >= 0.995 else dec(p, 2, lang)
+
+    names = [(f"**{escape(tr_finding(VOCAB[j], lang))}**" if VOCAB[j] in confident else escape(tr_finding(VOCAB[j], lang)))
+             + f" {shown(float(prob[j]))}" for j in top]
+    return "  \n" + tr("pf_line", lang, f=" · ".join(names))
 
 
 def _names(concepts, lang: str) -> str:
@@ -664,11 +719,13 @@ def keyword_reports_first(res: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
 
 
 def keyword_view(service: SimiRadService, out: Outcome, kres: KeywordResult, query: Image.Image | None,
-                 filtered: bool, reports_first: bool, lang: str) -> ResultView:
+                 filtered: bool, reports_first: bool, lang: str, extra_note: str = "") -> ResultView:
     """Summary and results of a keyword search (see SimiRadService.run_keyword)."""
     mode = "keyword" if query is None else "keyword_image"
     q = kres.query
     notes = [tr("kw_unused", lang, w=", ".join(q.unused))] if q.unused else []
+    if extra_note:
+        notes.insert(0, extra_note)
     if out.status == "no_concept":
         msg = tr("kw_only_exclude", lang, q=escape(q.text)) if q.exclude else tr(
             "kw_no_concept", lang, q=escape(q.text), vocab=", ".join(tr_finding(c, lang) for c in CONCEPTS))
@@ -703,7 +760,8 @@ def keyword_view(service: SimiRadService, out: Outcome, kres: KeywordResult, que
     if out.message:
         notes.append(out.message)
     notes.append(tr("kw_definitions", lang))
-    summary = "  \n".join(lines) + "  \n_" + " ".join(notes) + "_"
+    summary = "  \n".join(lines) + (predicted_line(service, query, lang) if extra_note else "") \
+        + "  \n_" + " ".join(notes) + "_"
     return ResultView(summary, res, images, query, mode=mode, score_label=tr("score_image", lang), lang=lang)
 
 
@@ -749,7 +807,8 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
     heat_info = {lang: tr("heat_note", lang) + (tr("heat_note_cpu", lang, n=service.heat_max, s=service.heat_seconds)
                                                 if service.heat_max > 0 else "") for lang in LANGS}
     model_info = {lang: _in_lang(service.text_note, lang) for lang in LANGS}
-    keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_info",
+    keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_info", "pf_match_label",
+            "pf_match_info",
             "kw_mode_label", "kw_model_label", "region_accordion", "region_picker", "clear_region", "source_label",
             "finding_label", "topk_label", "diverse_label", "reports_first_label", "heat_label", "dicom_accordion",
             "dicom_label", "viewer_accordion", "table_accordion", "about_accordion"]
@@ -791,6 +850,8 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
                                   label=i18n("topk_label"), min_width=80)
                 diverse = gr.Checkbox(value=True, label=i18n("diverse_label"))
                 reports_first = gr.Checkbox(value=True, label=i18n("reports_first_label"))
+                match_pf = gr.Checkbox(value=False, label=i18n("pf_match_label"), info=i18n("pf_match_info"),
+                                       visible=service.finding_model is not None, elem_id="sr-match")
                 heat = gr.Checkbox(value=False, label=i18n("heat_label"), info=i18n("heat_info"), elem_id="sr-heat")
                 with gr.Accordion(i18n("dicom_accordion"), open=False):
                     dicom = gr.File(label=i18n("dicom_label"), file_types=[".dcm", ".dicom"], type="filepath")
@@ -862,7 +923,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
         def on_clear(img, lang):
             return picker_view(img, None), None, tr("region_idle", lang)
 
-        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, mode, model, lang):
+        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, mode, model, match, lang):
             query = _read_query(img, dcm)
             text = (text or "").strip()
             if query is None and not text:
@@ -870,7 +931,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
             topk = int(min(20, max(1, topk or 5)))
             box = box_state.get("box") if (box_state and dcm is None) else None
             view = search_view(service, query, topk, ds, None, lb, div, first, box, text, DEFAULT_WEIGHT, lang,
-                               mode or "all", bool(model))
+                               mode or "all", bool(model), bool(match))
             text, html, items, tab = view_outputs(service, view, show_heat)
             shown = bool(html)
             return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown), view
@@ -888,7 +949,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
             example_strip.select(on_example, None, [image, dicom])
         datasets.change(on_datasets, inputs=[datasets, lang_state], outputs=labels)
         search_inputs = [image, dicom, datasets, labels, k, diverse, reports_first, heat, box_state, text_q, kw_mode,
-                         use_model, lang_state]
+                         use_model, match_pf, lang_state]
         search_outputs = [summary, cards, gallery, table, viewer, table_box, view_state]
         btn.click(on_search, inputs=search_inputs, outputs=search_outputs)
         text_q.submit(on_search, inputs=search_inputs, outputs=search_outputs)
@@ -976,7 +1037,25 @@ def load_service(cfg: Config, model: str | None = None, index_type: str | None =
         csv = cfg.path("results_dir") / "text_search.csv"
         service.text_note = {lang: quality_note(csv, False, lang) for lang in LANGS}
         service.text_short = {lang: quality_note(csv, True, lang) for lang in LANGS}
+    attach_findings(cfg, service, model)
     return service
+
+
+def attach_findings(cfg: Config, service: SimiRadService, model: str | None = None,
+                    directory: str | os.PathLike | None = None) -> None:
+    """The finding classifier trained on the app's own embeddings (simirad-findings), when it exists for the app's
+    encoder (same model, same dimension): the app shows its estimate for every image query and offers 'Match
+    predicted findings'. It reads the encoder's embedding, so no second model runs. A hosted bundle uses only the
+    classifier shipped in it (`directory`)."""
+    from .findings import FindingPredictor
+
+    service.finding_model = None
+    try:
+        pred = FindingPredictor(cfg, model or cfg["app"]["model"], directory)
+    except FileNotFoundError:
+        return
+    if pred.dim == service.encoder.dim:
+        service.finding_model = pred
 
 
 def load_hosted_service(cfg: Config, bundle: str | os.PathLike) -> SimiRadService:
@@ -1009,6 +1088,7 @@ def load_hosted_service(cfg: Config, bundle: str | os.PathLike) -> SimiRadServic
     csv = bundle / "text_search.csv"
     service.text_note = {lang: quality_note(csv, False, lang) for lang in LANGS}
     service.text_short = {lang: quality_note(csv, True, lang) for lang in LANGS}
+    attach_findings(cfg, service, directory=bundle / "findings")
     return service
 
 

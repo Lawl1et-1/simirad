@@ -320,6 +320,30 @@ STRINGS: dict[str, dict[str, str]] = {
               "v2, Yang et al. 2023, issue de HAM10000, Tschandl et al. 2018 ; CC BY-NC 4.0). "
               "Les jeux de tuberculose de Montgomery et Shenzhen ne sont pas dans la démo en ligne : "
               "leurs conditions interdisent de les partager hors d'un groupe de recherche."},
+    "pf_line": {
+        "en": "Model estimate of this X-ray's findings (not a diagnosis): {f}.",
+        "fr": "Estimation du modèle pour les anomalies de cette radiographie (pas un diagnostic) : {f}."},
+    "pf_match_label": {
+        "en": "Match the predicted findings (model estimate)",
+        "fr": "Faire correspondre les anomalies prédites (estimation du modèle)"},
+    "pf_match_info": {
+        "en": "Archived exams labelled with the findings the model predicts confidently for your X-ray, ranked by "
+              "similarity to it; plain visual similarity when it is not confident. An estimate, not a diagnosis: "
+              "see results/findings.md for how much it helps and for which findings.",
+        "fr": "Les examens archivés étiquetés avec les anomalies que le modèle prédit avec confiance pour votre "
+              "radiographie, classés par similarité avec elle ; la seule similarité visuelle quand il n'est pas "
+              "confiant. Une estimation, pas un diagnostic : voir results/findings.md pour son apport, anomalie par "
+              "anomalie."},
+    "pf_matched": {
+        "en": "Matched the findings the model predicts confidently for your X-ray: {f} (a model estimate, not a "
+              "diagnosis).",
+        "fr": "Correspondance avec les anomalies que le modèle prédit avec confiance pour votre radiographie : {f} "
+              "(une estimation du modèle, pas un diagnostic)."},
+    "pf_fallback": {
+        "en": "The model predicts no finding with confidence for this X-ray, so the results are by visual "
+              "similarity alone.",
+        "fr": "Le modèle ne prédit aucune anomalie avec confiance pour cette radiographie : les résultats sont "
+              "classés par similarité visuelle seule."},
 }
 
 DATASET_NAMES_FR = {"kermany": "Kermany pédiatrique"}
