@@ -45,6 +45,7 @@ simirad-explain-check = "simirad.explain:main"
 simirad-region-index = "simirad.region:main"
 simirad-text-eval = "simirad.textsearch:main"
 simirad-build-space = "simirad.deploy:main"
+simirad-build-web = "simirad.web:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

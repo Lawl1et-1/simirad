@@ -1,0 +1,45 @@
+"""WCAG 2 contrast ratios of the site's and the web demo's colour pairs (teal accent), light and dark.
+
+Text needs >= 4.5:1; focus rings and other non-text indicators need >= 3:1 against what they sit on. Focus rings are
+drawn 2 px outside the focused element (outline-offset), so they sit on the page background or a surface, also around
+the teal buttons.
+
+    python scripts/contrast.py
+"""
+
+PALETTES = {
+    "dark": {"bg": "#0f1115", "surface": "#161a20", "text": "#e6e8eb", "muted": "#a8afb8", "accent": "#2dd4bf",
+             "accent-text": "#042f2e", "link": "#5eead4", "focus": "#5eead4", "error": "#fca5a5", "error-bg": "#2a1215"},
+    "light": {"bg": "#ffffff", "surface": "#f6f8fa", "text": "#1f2328", "muted": "#57606a", "accent": "#0f766e",
+              "accent-text": "#ffffff", "link": "#0f766e", "focus": "#0f766e", "error": "#b91c1c", "error-bg": "#fef2f2"},
+}
+TEXT = [("text", "bg"), ("text", "surface"), ("muted", "bg"), ("muted", "surface"), ("link", "bg"), ("link", "surface"),
+        ("accent-text", "accent"), ("error", "error-bg")]
+NON_TEXT = [("focus", "bg"), ("focus", "surface"), ("accent", "bg"), ("accent", "surface")]
+
+
+def luminance(hex_colour: str) -> float:
+    rgb = [int(hex_colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def ratio(a: str, b: str) -> float:
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def main() -> int:
+    bad = 0
+    for theme, p in PALETTES.items():
+        for pairs, need, kind in ((TEXT, 4.5, "text"), (NON_TEXT, 3.0, "non-text")):
+            for fg, bg in pairs:
+                r = ratio(p[fg], p[bg])
+                ok = r >= need
+                bad += not ok
+                print(f"{theme:5s} {kind:8s} {fg:>11s} on {bg:<9s} {r:5.2f}:1 {'ok' if ok else 'FAIL'}")
+    return bad
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

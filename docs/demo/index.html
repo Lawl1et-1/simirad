@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SimiRad demo: similar chest X-ray exams, found in your browser</title>
+<meta name="description" content="Research demo: upload a chest X-ray and find the most similar archived exams, each with its report. Runs entirely in your browser; your images are never uploaded. Not a medical device.">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f766e'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='16' font-weight='700' text-anchor='middle' fill='white'%3ESR%3C/text%3E%3C/svg%3E">
+<script>
+  // Before first paint: ?lang= / ?theme= in the URL, else the saved choice, else English and dark.
+  (function () {
+    var q = new URLSearchParams(location.search), r = document.documentElement, s = {};
+    try { s.lang = localStorage.getItem("simirad-lang"); s.theme = localStorage.getItem("simirad-theme"); } catch (e) {}
+    var lang = q.get("lang") || s.lang || "en", theme = q.get("theme") || s.theme || "dark";
+    r.dataset.lang = lang === "fr" ? "fr" : "en"; r.lang = r.dataset.lang;
+    r.dataset.theme = theme === "light" ? "light" : "dark";
+    if (q.get("embed") === "1") r.dataset.embed = "1";
+  })();
+</script>
+<link rel="stylesheet" href="app.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#sr-main" data-t="web_title"></a>
+<header class="bar">
+  <div class="bar-in">
+    <a class="brand" href="../" data-t-title="web_back">SimiRad</a>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Language / Langue">
+        <button type="button" data-set-lang="en" aria-pressed="true" lang="en">EN</button>
+        <button type="button" data-set-lang="fr" aria-pressed="false" lang="fr">FR</button>
+      </div>
+      <button type="button" class="icon-btn" id="theme-toggle">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span id="theme-label"></span>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="sr-main" class="app">
+  <div class="intro">
+    <h1>SimiRad</h1>
+    <p class="tagline" data-t="tagline"></p>
+    <p class="privacy" id="sr-privacy" data-t="web_privacy"></p>
+    <div class="status" id="sr-status" role="status" aria-live="polite">
+      <span id="sr-status-text"></span>
+      <progress id="sr-progress" max="1" value="0" hidden></progress>
+    </div>
+  </div>
+
+  <div class="cols">
+    <div class="col col-query">
+      <div class="block" id="sr-examples-block" hidden>
+        <h2 class="label" id="sr-examples-label" data-t="examples_label"></h2>
+        <div class="examples" id="sr-examples" role="group" aria-labelledby="sr-examples-label"></div>
+      </div>
+
+      <div class="block">
+        <h2 class="label" id="sr-query-label" data-t="query_label"></h2>
+        <div class="drop" id="sr-drop" tabindex="0" aria-labelledby="sr-query-label">
+          <div class="drop-empty" id="sr-drop-empty">
+            <span data-t="web_drop"></span>
+            <button type="button" class="linklike" id="sr-choose" data-t="web_choose"></button>
+          </div>
+          <img id="sr-preview" alt="" hidden>
+          <button type="button" class="remove" id="sr-remove" hidden data-t-aria="web_remove">&times;</button>
+        </div>
+        <input type="file" id="sr-file" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif,.png,.jpg,.jpeg,.webp,.bmp,.gif,.dcm,.dicom" hidden>
+        <p class="error" id="sr-query-error" role="alert" hidden></p>
+      </div>
+
+      <button type="button" class="primary" id="sr-search" disabled data-t="search"></button>
+
+      <div class="block">
+        <label class="label" for="sr-text" data-t="text_label"></label>
+        <input type="text" id="sr-text" autocomplete="off" spellcheck="false" aria-describedby="sr-text-info">
+        <div class="chips" id="sr-chips" aria-label="quick picks"></div>
+        <p class="info" id="sr-text-info"></p>
+        <div class="weight" id="sr-weight-row" hidden>
+          <label for="sr-weight" data-t="text_weight"></label>
+          <input type="range" id="sr-weight" min="0" max="1" step="0.1" value="0.5">
+          <output id="sr-weight-out" for="sr-weight">0.5</output>
+        </div>
+      </div>
+
+      <details class="block acc" id="sr-region">
+        <summary data-t="region_accordion"></summary>
+        <p class="label" data-t="region_picker"></p>
+        <canvas id="sr-picker" width="10" height="10" tabindex="0" role="img" hidden></canvas>
+        <p class="info" id="sr-region-status"></p>
+        <button type="button" class="secondary small" id="sr-clear-region" data-t="clear_region"></button>
+      </details>
+
+      <h2 class="label filters-title" data-t="filters"></h2>
+      <div class="filters">
+        <fieldset id="sr-sources"><legend data-t="source_label"></legend></fieldset>
+        <details class="acc" id="sr-findings-box">
+          <summary><span data-t="finding_label"></span> <span id="sr-findings-count"></span></summary>
+          <fieldset id="sr-findings"><legend class="sr-only" data-t="finding_label"></legend></fieldset>
+        </details>
+        <div class="topk">
+          <label for="sr-k" data-t="topk_label"></label>
+          <input type="number" id="sr-k" min="1" max="20" step="1" value="5">
+        </div>
+      </div>
+      <label class="check"><input type="checkbox" id="sr-diverse" checked> <span data-t="diverse_label"></span></label>
+      <label class="check"><input type="checkbox" id="sr-first" checked> <span data-t="reports_first_label"></span></label>
+      <label class="check"><input type="checkbox" id="sr-heat" aria-describedby="sr-heat-info"> <span data-t="heat_label"></span></label>
+      <p class="info" id="sr-heat-info"></p>
+    </div>
+
+    <div class="col col-results">
+      <div class="summary" id="sr-summary" aria-live="polite"></div>
+      <div class="heat-progress" id="sr-heat-progress" hidden>
+        <span id="sr-heat-text"></span>
+        <progress id="sr-heat-bar" max="1" value="0"></progress>
+        <button type="button" class="secondary small" id="sr-heat-cancel" data-t="web_cancel"></button>
+      </div>
+      <div id="sr-cards"></div>
+      <details class="acc" id="sr-viewer" hidden>
+        <summary data-t="viewer_accordion"></summary>
+        <div class="gallery" id="sr-gallery"></div>
+      </details>
+      <details class="acc" id="sr-table-box" hidden>
+        <summary data-t="table_accordion"></summary>
+        <div class="scroll"><table id="sr-table"></table></div>
+      </details>
+    </div>
+  </div>
+
+  <details class="acc about" id="sr-about">
+    <summary data-t="about_accordion"></summary>
+    <div id="sr-about-body"></div>
+  </details>
+</main>
+
+<footer class="disclaimer" id="sr-footer" data-t="disclaimer"></footer>
+</body>
+</html>
