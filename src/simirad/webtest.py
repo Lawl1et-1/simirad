@@ -586,29 +586,32 @@ def agreement_queries(cfg, n: int = 50) -> list[dict]:
     return [pool[int(i)] for i in sorted(picks)]
 
 
-def python_app_results(service, data: bytes, k: int, box=None, text=None) -> dict:
+def python_app_results(service, data: bytes, k: int, box=None, text=None, rank_by: str | None = None) -> dict:
     """What the Python app (hosted mode, the online demo's archive and guard) shows for an uploaded file."""
     from .app import search_view
 
     img = python_view(data) if data is not None else None
-    v = search_view(service, img, k, None, None, None, True, True, box, text, lang="en")
+    v = search_view(service, img, k, None, None, None, True, True, box, text, lang="en", rank_by=rank_by)
     status = "ok" if len(v.results) else ("unsupported" if "Unsupported image type" in v.summary else "no_match")
     return {"status": status, "ids": [int(i) for i in v.results.get("index_id", [])],
             "scores": [float(s) for s in v.results.get("score", [])]}
 
 
 AGREE_JS = """
-async ({file, k, text, box}) => {
+async ({file, k, text, box, rank}) => {
   const S = window.simirad.state;
   const before = window.simirad.searches;
   document.querySelector('#sr-k').value = String(k);
   document.querySelector('#sr-text').value = text || '';
+  const r = document.querySelector(`input[name="sr-rank"][value="${rank || 'findings'}"]`);
+  if (r) r.checked = true;
   return before;
 }
 """
 
 
-def run_agreement(cfg, site: Path, n: int = 50, backend: str = "wasm") -> tuple[pd.DataFrame, dict]:
+def run_agreement(cfg, site: Path, n: int = 50, backend: str = "wasm",
+                  rank: str = "findings") -> tuple[pd.DataFrame, dict]:
     """The web app (real page in Chrome, local copy of the assets) vs the Python app on n random held-out queries:
     same accept/refuse decision, same top-1, top-5 / top-10 overlap, score difference, query embedding cosine."""
     from playwright.sync_api import sync_playwright
@@ -621,7 +624,7 @@ def run_agreement(cfg, site: Path, n: int = 50, backend: str = "wasm") -> tuple[
     for q in queries:
         data = Path(q["path"]).read_bytes()
         e = service.encode_query(python_view(data))
-        py.append({k: python_app_results(service, data, k) for k in (5, 10)} | {"embedding": e})
+        py.append({k: python_app_results(service, data, k, rank_by=rank) for k in (5, 10)} | {"embedding": e})
     rows = []
     with StaticServer({"": DOCS, "/assets": site}) as srv, sync_playwright() as p:
         browser = launch_chrome(p, webgpu=backend == "webgpu")
@@ -638,7 +641,7 @@ def run_agreement(cfg, site: Path, n: int = 50, backend: str = "wasm") -> tuple[
             page.wait_for_function(f"window.simirad.queries > {loaded}", timeout=60000)
             got = {}
             for k in (5, 10):
-                before = page.evaluate(AGREE_JS, {"file": q["path"], "k": k, "text": "", "box": None})
+                before = page.evaluate(AGREE_JS, {"file": q["path"], "k": k, "text": "", "box": None, "rank": rank})
                 page.click("#sr-search")
                 page.wait_for_function(f"window.simirad.searches > {before}", timeout=300000)
                 got[k] = page.evaluate("window.simirad.view()")
@@ -669,7 +672,7 @@ def run_agreement(cfg, site: Path, n: int = 50, backend: str = "wasm") -> tuple[
                "top-5 overlap": float(ok["top-5 overlap"].mean()) if len(ok) else float("nan"),
                "top-10 overlap": float(ok["top-10 overlap"].mean()) if len(ok) else float("nan"),
                "mean |score diff|": float(ok["mean |score diff|"].mean()) if len(ok) else float("nan"),
-               "backend": backend}
+               "backend": backend, "ranking": rank}
     return t, summary
 
 
@@ -815,7 +818,9 @@ def main(argv=None):
     from .config import load_config
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("check", choices=["parity", "models", "tokenizer", "keywords"])
+    ap.add_argument("check", choices=["parity", "models", "tokenizer", "keywords", "agreement"])
+    ap.add_argument("--rank", default="findings", choices=["findings", "appearance"])
+    ap.add_argument("-n", type=int, default=50)
     ap.add_argument("--model", default="image_f16")
     ap.add_argument("--per-source", type=int, default=10)
     ap.add_argument("--backends", default="wasm,webgpu")
@@ -835,6 +840,20 @@ def main(argv=None):
               "WebAssembly thread (as on GitHub Pages). Retrieval and guard: public archive, current Python guard.\n\n"
               + to_markdown(t) + "\n")
         (cfg.path("results_dir") / "web_browser_models.md").write_text(md, encoding="utf-8")
+        print(md)
+    elif args.check == "agreement":
+        from .evaluate import to_markdown
+
+        site = Path(cfg["web"]["build_dir"]) / "upload" / "web"
+        t, summary = run_agreement(cfg, site, n=args.n, backend=args.backends.split(",")[0], rank=args.rank)
+        t.to_csv(Path(cfg["cache"]["tmp"]) / f"agreement_{args.rank}.csv", index=False)
+        md = (f"## Image search in Chrome vs the Python app: rank by {args.rank}\n\n"
+              f"{summary['queries']} random held-out queries of the public sources, the real page (docs/demo, local copy "
+              f"of the public archive's assets, {summary['backend']}, one thread) and the Python app's hosted mode, "
+              "same archive and guard, k = 5 and 10, one result per patient.\n\n"
+              + to_markdown(pd.DataFrame([{k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in summary.items()}]))
+              + "\n")
+        (cfg.path("results_dir") / f"web_agreement_{args.rank}.md").write_text(md, encoding="utf-8")
         print(md)
     elif args.check == "keywords":
         site = Path(cfg["web"]["build_dir"]) / "upload" / "web"

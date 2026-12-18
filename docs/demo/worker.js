@@ -36,6 +36,11 @@ self.onmessage = async (e) => {
       const r = await sessions.image.run({ pixels: new ort.Tensor("float32", e.data.px, [e.data.b, 3, 224, 224]) });
       const embedding = new Float32Array(r.embedding.data), cells = e.data.cells ? new Float32Array(r.cells.data) : null;
       reply(id, { embedding, cells }, cells ? [embedding.buffer, cells.buffer] : [embedding.buffer]);
+    } else if (op === "findings") {                     // RAD-DINO + projection head -> unit vector [b, 256]
+      const n = e.data.size;
+      const r = await sessions.findings.run({ pixels: new ort.Tensor("float32", e.data.px, [e.data.b, 3, n, n]) });
+      const embedding = new Float32Array(r.embedding.data);
+      reply(id, { embedding }, [embedding.buffer]);
     } else if (op === "text") {
       const ids = BigInt64Array.from(e.data.ids, BigInt);
       const r = await sessions.text.run({ input_ids: new ort.Tensor("int64", ids, [1, ids.length]) });

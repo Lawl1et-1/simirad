@@ -3,7 +3,7 @@
 // browser: images are decoded, embedded and searched here; only the public archive is downloaded.
 
 import { decodeImage, decodePng } from "./decode.js";
-import { SIZE, pixels, normalize, letterbox, geometry } from "./preprocess.js";
+import { SIZE, pixels, normalize, letterbox, geometry, findingsPixels } from "./preprocess.js";
 import { loadTokenizer, queryIds, tokenizerReady } from "./tokenizer.js";
 
 export const ORT_VERSION = "1.31.1";
@@ -235,6 +235,61 @@ export function imageSearch(archive, q, { k = 5, datasets = [], findings = [], d
   if (hidden) message.push([hidden === 1 ? "hidden_one" : "hidden_many", { h: hidden, n }]);
   if (leftOut) message.push(...leftOutMessage(leftOut, n, continued));
   return { status: "ok", ts, best: res[0].score, results: rankRows(keep), message, leftOut };
+}
+
+// projected.projected_search: the "same findings" ranking. q: BiomedCLIP embedding (image-type check and the
+// similarity threshold, applied per archive on the best visual match, as calibrated); qf: unit vector in the
+// projection space (RAD-DINO + head); archive.proj: the projected archive [n * pdim]. Scores: projected cosine.
+export function findingsSearch(archive, q, qf, { k = 5, datasets = [], findings = [], diversified = true } = {}) {
+  const g = archive.manifest.guard;
+  const all = archive.scoresAll(q);
+  const { ts, refusal } = typeRefusal(archive, q, all);
+  if (refusal) return refusal;
+  const mask = archive.filterMask(datasets, findings);
+  let cand = Array.from({ length: archive.n }, (_, i) => i);
+  if (mask) cand = cand.filter((i) => mask[i]);
+  if (!cand.length) return { status: "no_match", ts, message: [["no_match_filters", {}]] };
+  const best = new Map();                                // dataset -> best visual similarity among the candidates
+  for (const i of cand) {
+    const ds = archive.get(i, "dataset");
+    if (!best.has(ds) || all[i] > best.get(ds)) best.set(ds, all[i]);
+  }
+  const dsSorted = [...best.keys()].sort();
+  const passed = new Set(dsSorted.filter((ds) => best.get(ds) >= simThreshold(g, ds)));
+  let gated = dsSorted.filter((ds) => !passed.has(ds));
+  if (!passed.size) {
+    const top = dsSorted.reduce((a, b) => (best.get(b) > best.get(a) ? b : a));
+    return { status: "no_match", ts, best: best.get(top), message: [["no_match_threshold", { s: best.get(top), thr: simThreshold(g, top), ds: top }]] };
+  }
+  const proj = projScores(archive, qf, cand);
+  if (gated.length) {                                    // mentioned only when one of their exams would rank in the top k
+    const topDs = new Set(ranked(proj, cand).slice(0, k).map((i) => archive.get(i, "dataset")));
+    gated = gated.filter((ds) => topDs.has(ds));
+  }
+  const kept = cand.filter((i) => passed.has(archive.get(i, "dataset")));
+  const nCand = diversified ? Math.min(kept.length, Math.max(5 * k, 50)) : k;
+  const res = ranked(proj, kept).slice(0, nCand).map((id) => ({ id, score: proj[id] }));
+  const plain = res.slice(0, k);
+  const keep = diversified ? diversify(archive, res, k) : plain;
+  const keepIds = new Set(keep.map((r) => r.id)), plainIds = new Set(plain.map((r) => r.id));
+  const leftOut = plain.filter((r) => !keepIds.has(r.id)).length;
+  const continued = keep.filter((r) => !plainIds.has(r.id)).length;
+  const message = [];
+  if (gated.length) message.push([gated.length === 1 ? "gated_one" : "gated_many", { dsList: gated }]);
+  if (leftOut) message.push(...leftOutMessage(leftOut, plain.length, continued));
+  return { status: "ok", ts, best: res[0].score, results: rankRows(keep), message, leftOut };
+}
+
+// projected cosine of the candidates (a sparse Float64Array indexed by archive row)
+function projScores(archive, qf, cand) {
+  const p = archive.proj, d = archive.projDim, out = new Float64Array(archive.n);
+  for (const i of cand) {
+    let s = 0;
+    const o = i * d;
+    for (let j = 0; j < d; j++) s += p[o + j] * qf[j];
+    out[i] = s;
+  }
+  return out;
 }
 
 function leftOutMessage(m, n, continued) {
@@ -490,6 +545,16 @@ export class Models {
     this.backend = backend;
   }
 
+  async loadFindings(buf) {
+    await this.call({ op: "load", name: "findings", buf, backend: this.backend }, [buf]);
+    this.findingsLoaded = true;
+  }
+
+  // RAD-DINO pixels (b * 3 * size * size) -> Float32Array b * 256 (unit vectors in the projection space)
+  async embedFindings(px, size, b = 1) {
+    return (await this.call({ op: "findings", px, size, b }, [px.buffer])).embedding;
+  }
+
   async loadText(buf) {
     await this.call({ op: "load", name: "text", buf, backend: this.backend }, [buf]);
     this.textLoaded = true;
@@ -611,4 +676,4 @@ export async function ensureTokenizer(archive) {
   if (!tokenizerReady()) await loadTokenizer(archive.url(archive.manifest.vocab), new URL("./text_tables.json", import.meta.url).href);
 }
 
-export { queryIds, pixels, letterbox, normalize, geometry, SIZE };
+export { queryIds, pixels, letterbox, normalize, geometry, findingsPixels, SIZE };

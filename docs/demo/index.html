@@ -83,6 +83,12 @@
       </div>
 
       <button type="button" class="primary" id="sr-search" disabled data-t="search"></button>
+      <fieldset class="rank" id="sr-rank" hidden>
+        <legend data-t="rank_label"></legend>
+        <label><input type="radio" name="sr-rank" value="findings" checked aria-describedby="sr-rank-info"> <span data-t="rank_findings"></span></label>
+        <label><input type="radio" name="sr-rank" value="appearance" aria-describedby="sr-rank-info"> <span data-t="rank_appearance"></span></label>
+        <p class="info" id="sr-rank-info"></p>
+      </fieldset>
 
       <div class="block">
         <label class="label" for="sr-text" data-t="text_label"></label>

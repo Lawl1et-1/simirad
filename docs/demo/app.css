@@ -112,6 +112,9 @@ input[type="checkbox"], input[type="range"] { accent-color: var(--accent); }
 .chip:hover { border-color: var(--accent); }
 .kw-options { display: grid; gap: 8px; margin-top: 10px; }
 .kw-options fieldset label { display: inline-flex; margin-right: 14px; }
+.rank { margin-top: 10px; }
+.rank label { display: inline-flex; margin-right: 14px; }
+.rank .info { margin: 4px 0 0; }
 input[type="radio"] { accent-color: var(--accent); }
 .check { display: flex; gap: 8px; align-items: flex-start; font-size: .92rem; cursor: pointer; }
 .check input { margin-top: .3em; }

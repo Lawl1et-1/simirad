@@ -140,3 +140,17 @@ export function normalize(square, size = SIZE) {
 export function pixels(rgb, w, h) {
   return normalize(letterbox(rgb, w, h));
 }
+
+// embed.rad_dino_tensor: the original image letterboxed to 518 px, one mean and std for every channel (RAD-DINO)
+export const FINDINGS_SIZE = 518;
+export function normalizeOne(square, size, mean, std) {
+  const n = size * size, out = new Float32Array(3 * n), m = Math.fround(mean), sd = Math.fround(std);
+  for (let i = 0; i < n; i++) {
+    for (let c = 0; c < 3; c++) out[c * n + i] = Math.fround(Math.fround(Math.fround(square[i * 3 + c] / 255) - m) / sd);
+  }
+  return out;
+}
+
+export function findingsPixels(rgb, w, h, size = FINDINGS_SIZE, mean = 0.5307, std = 0.2583) {
+  return normalizeOne(letterbox(rgb, w, h, size), size, mean, std);
+}

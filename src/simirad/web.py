@@ -443,6 +443,18 @@ WEB_STRINGS = {
     "web_what_index": {"en": "the archive index", "fr": "l'index de l'archive"},
     "web_what_text": {"en": "the text model", "fr": "le modèle de texte"},
     "web_what_keywords": {"en": "the keyword index", "fr": "l'index des mots-clés"},
+    "web_what_findings": {"en": "the findings model", "fr": "le modèle des anomalies"},
+    "web_findings_model": {
+        "en": "The same-findings model ({mb} MB) downloads once, the first time you search with an image. It is "
+              "slower than the appearance ranking: on our test laptop, about 6 s per new image with WebGPU and 14 s "
+              "without.",
+        "fr": "Le modèle des anomalies ({mb} Mo) se télécharge une fois, à la première recherche par image. Il est "
+              "plus lent que le classement par aspect : sur notre ordinateur de test, environ 6 s par nouvelle image "
+              "avec WebGPU et 14 s sans."},
+    "web_findings_busy": {"en": "Comparing findings with RAD-DINO (a few seconds)…",
+                          "fr": "Comparaison des anomalies avec RAD-DINO (quelques secondes)…"},
+    "web_findings_busy_s": {"en": "Comparing findings with RAD-DINO (about {s} s, as for the last image)…",
+                            "fr": "Comparaison des anomalies avec RAD-DINO (environ {s} s, comme pour la dernière image)…"},
     "web_what_regions": {"en": "the region features", "fr": "les caractéristiques de région"},
     "web_starting": {"en": "Starting the model…", "fr": "Démarrage du modèle…"},
     "web_ready": {"en": "Ready: everything runs in your browser ({backend}).",
@@ -733,6 +745,109 @@ def build_assets(cfg, out: Path, guard_web: dict, image_model: str = "image_f16"
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
     return manifest
+
+
+# ------------------------------------------------------------------------------- the "same findings" ranking
+
+class FindingsNet(torch.nn.Module):
+    """RAD-DINO + the public projection head as one graph: pixels [b, 3, 518, 518] (letterboxed, RAD-DINO's mean and
+    std) -> unit vector [b, 256] in the projection space (projected.ProjectedRanking.encode)."""
+
+    def __init__(self, raddino, head):
+        super().__init__()
+        self.raddino, self.head = raddino, head
+
+    def forward(self, pixels):
+        f = F.normalize(self.raddino(pixel_values=pixels).pooler_output, dim=-1)
+        h = self.head.body((f - self.head.mean) / self.head.std)
+        return F.normalize(h, dim=-1)
+
+
+def _public_rows(cfg, meta: pd.DataFrame) -> pd.DataFrame:
+    """The public index rows with the store and row each archive image was embedded from (by item id)."""
+    from .data import StoreDataset
+
+    where = {}
+    for src in sorted(meta["dataset"].unique()):
+        ds = StoreDataset(cfg.path("store_dir"), src, "archive")
+        where.update({iid: (f"{src}_archive", j) for j, iid in enumerate(ds.meta["item_id"])})
+    rows = [where[i] for i in meta["item_id"]]
+    return pd.DataFrame({"store": [r[0] for r in rows], "store_row": [r[1] for r in rows]})
+
+
+def findings_assets(cfg, out: Path, build: Path, per_source: int = 20) -> tuple[dict, str]:
+    """The "same findings" ranking for the public demo: the projected archive (hosted bundle: findings/projection.npy
+    and the head; browser: projection.f32.bin), and RAD-DINO + the public head exported to ONNX (fp16 storage, float32
+    arithmetic), checked against PyTorch on validation images of the public sources."""
+    from .data import StoreDataset, load_image_file
+    from .embed import RadDinoEncoder, rad_dino_tensor
+    from .findings import load_head
+    from .index import SimiIndex
+    from .projected import ENCODER, PUBLIC_HEAD, RANK_P10, ProjectedRanking, archive_projection
+
+    bundle = Path(cfg["web"]["bundle_dir"])
+    meta = SimiIndex.load(bundle / "index").meta.reset_index(drop=True)
+    head_path = cfg.root / PUBLIC_HEAD
+    head = load_head(head_path)
+    archive = archive_projection(cfg, _public_rows(cfg, meta), head)
+    (bundle / "findings").mkdir(exist_ok=True)
+    np.save(bundle / "findings" / "projection.npy", archive)
+    shutil.copyfile(head_path, bundle / "findings" / f"{ENCODER}_projection.pt")
+    (out / "projection.f32.bin").write_bytes(archive.astype(np.float32).tobytes())
+
+    enc = RadDinoEncoder(cfg["embedding"]["models"][ENCODER]["name"], device="cpu")
+    net = FindingsNet(enc.model, head).eval()
+    fp32, f16 = build / "models" / "findings_fp32.onnx", build / "models" / "findings_f16.onnx"
+    with torch.no_grad():
+        torch.onnx.export(net, torch.zeros(1, 3, 518, 518), fp32, input_names=["pixels"], output_names=["embedding"],
+                          opset_version=17, dynamic_axes={"pixels": {0: "batch"}, "embedding": {0: "batch"}},
+                          dynamo=False)
+    fp16_storage(fp32, f16)
+    shutil.copyfile(f16, out / "models" / "findings_f16.onnx")
+
+    # check: validation images of the public sources (never the test queries), PyTorch vs ONNX
+    ranking = ProjectedRanking(enc, head, archive, public=True)
+    sessions = {"fp32": session(fp32), "f16": session(f16)}
+    rng = np.random.default_rng(cfg.seed)
+    rows = []
+    for src in sorted(meta["dataset"].unique()):
+        v = StoreDataset(cfg.path("store_dir"), src, "val")
+        for i in rng.choice(len(v), min(per_source, len(v)), replace=False):
+            path = str(v.meta["image_path"].iloc[int(i)])
+            img = load_image_file(path)[0].convert("RGB") if path and Path(path).exists() else \
+                Image.fromarray(v.get_array(int(i)))
+            ref = ranking.encode(img)
+            x = rad_dino_tensor(img).numpy()[None]
+            top_ref = np.argsort(-(archive @ ref), kind="stable")[:10]
+            row = {"source": src}
+            for name, sess in sessions.items():
+                e = sess.run(None, {"pixels": x})[0][0]
+                top = np.argsort(-(archive @ e), kind="stable")[:10]
+                row[f"{name} cosine"] = float(e @ ref / np.linalg.norm(e))
+                row[f"{name} same top-1"] = bool(top[0] == top_ref[0])
+                row[f"{name} top-10 overlap"] = len(set(top) & set(top_ref)) / 10
+            rows.append(row)
+    t = pd.DataFrame(rows)
+    summ = {name: {"cosine min": float(t[f"{name} cosine"].min()), "cosine mean": float(t[f"{name} cosine"].mean()),
+                   "same top-1": float(t[f"{name} same top-1"].mean()),
+                   "top-10 overlap": float(t[f"{name} top-10 overlap"].mean()),
+                   "MB": (fp32 if name == "fp32" else f16).stat().st_size / 1e6} for name in sessions}
+    md = (f"## The same-findings model for the browser (RAD-DINO + public projection head, ONNX)\n\n"
+          f"{len(t)} validation images of the public sources ({per_source} per source), the original files, "
+          "letterboxed to 518 px. ONNX Runtime (CPU) vs PyTorch: cosine of the 256-d vector, and the top 10 in the "
+          "public archive's projection.\n\n| model | size | cosine min | cosine mean | same top-1 | top-10 overlap |\n"
+          "|---|---|---|---|---|---|\n" + "".join(
+              f"| {name} | {v['MB']:.0f} MB | {v['cosine min']:.6f} | {v['cosine mean']:.6f} | {v['same top-1']:.0%} | "
+              f"{v['top-10 overlap']:.1%} |\n" for name, v in summ.items()))
+    info = {"model": "models/findings_f16.onnx", "archive": "projection.f32.bin", "dim": int(archive.shape[1]),
+            "size": 518, "mean": 0.5307, "std": 0.2583, "p10": list(RANK_P10["public"]),
+            "version": _sha256(out / "projection.f32.bin")[:12]}
+    m = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    m["findings"] = info
+    m["files"] = file_table(out)
+    m["version"] = pd.Timestamp.now().strftime("%Y%m%d%H%M")
+    (out / "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+    return summ, md
 
 
 def file_table(out: Path) -> dict:
@@ -1090,7 +1205,8 @@ def main(argv: list[str] | None = None) -> None:
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None)
-    ap.add_argument("--step", choices=["export", "validate", "guard", "assets", "regions", "keywords", "ui", "upload"],
+    ap.add_argument("--step", choices=["export", "validate", "guard", "assets", "regions", "keywords", "findings", "ui",
+                                       "upload"],
                     required=True)
     ap.add_argument("--region-dims", type=int, default=None)
     ap.add_argument("--region-storage", choices=["int4", "int8", "float16"], default="int4")
@@ -1143,6 +1259,10 @@ def main(argv: list[str] | None = None) -> None:
             print("   ", d)
         if diffs:
             raise SystemExit(1)
+    elif args.step == "findings":
+        summ, md = findings_assets(cfg, site, build)
+        (results / "web_findings.md").write_text(md, encoding="utf-8")
+        print(md)
     elif args.step == "ui":
         demo = Path(__file__).resolve().parents[2] / "docs" / "demo"
         (demo / "ui.json").write_text(json.dumps(ui_data(), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

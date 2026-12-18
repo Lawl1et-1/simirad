@@ -142,7 +142,7 @@ STRINGS: dict[str, dict[str, str]] = {
     "rank_appearance": {"en": "Same appearance", "fr": "Même aspect"},
     "rank_info": {
         "en": "Same findings: a chest X-ray model (RAD-DINO) with a projection trained for findings; it finds exams "
-              "with the query's findings more often (precision@10 {old:.2f} to {new:.2f} on held-out queries). Same "
+              "with the query's findings more often (precision@10 {old:.3f} to {new:.3f} on held-out queries). Same "
               "appearance: BiomedCLIP's visual similarity. The image check and similarity threshold use BiomedCLIP in "
               "both.",
         "fr": "Mêmes anomalies : un modèle de radiographie thoracique (RAD-DINO) avec une projection entraînée sur les "

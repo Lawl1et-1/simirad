@@ -12,7 +12,7 @@ let UI = null;
 const S = {
   archive: null, models: null, ready: false, backend: "", passMs: 0, query: null, box: null, view: null,
   heatRun: 0, textCache: new Map(), textLoading: null, regionLoading: null, prompts: null, loadError: null,
-  keywords: null, kwLoading: null, modelReady: null,
+  keywords: null, kwLoading: null, modelReady: null, findingsLoading: null,
 };
 const modelDone = {};                                     // resolves S.modelReady once the image model works
 
@@ -81,7 +81,8 @@ function message(parts) {
   let out = "";
   for (const [key, vals] of parts) {
     if (key === "@period") { out += "."; continue; }
-    const text = tr(key, { ...vals, types: vals.types === "@types" ? supportedTypes() : vals.types });
+    const text = tr(key, { ...vals, types: vals.types === "@types" ? supportedTypes() : vals.types,
+      s: vals.dsList ? vals.dsList.map(datasetName).join(", ") : vals.s });
     out += key === "continues" || !out ? text : " " + text;
   }
   return out;
@@ -102,7 +103,7 @@ function applyStatic() {
   document.title = lang() === "fr" ? "Démo SimiRad : examens radiologiques thoraciques similaires, dans votre navigateur"
     : "SimiRad demo: similar chest X-ray exams, found in your browser";
   if (S.archive) {
-    renderPrivacy(); renderExamples(); renderFilters(true); renderAbout(); renderChips(); renderTextInfo();
+    renderPrivacy(); renderExamples(); renderFilters(true); renderAbout(); renderChips(); renderTextInfo(); renderRankInfo();
     renderHeatInfo(); renderRegionStatus(); renderView();
   }
   if (!S.view) $("#sr-summary").innerHTML = `<div class="empty">${T("empty_state")}</div>`;
@@ -174,7 +175,7 @@ async function start() {
     S.archive = archive;
     const m = archive.manifest;
     renderPrivacy();
-    renderExamples(); renderFilters(); renderAbout(); renderChips(); renderTextInfo(); renderRegionStatus();
+    renderExamples(); renderFilters(); renderAbout(); renderChips(); renderTextInfo(); renderRankInfo(); renderRegionStatus();
     try {                                                // keyword search needs no model: it works from here on
       await ensureKeywords();
     } catch (err) {
@@ -264,10 +265,9 @@ async function selfTest(modelUrl) {
 // model bytes come from Cache Storage (downloaded again only when the browser keeps no cache).
 async function useWasm(modelUrl) {
   await S.models.loadImage(await E.cachedBytes(modelUrl), "wasm");
-  if (S.models.textLoaded) {
-    const m = S.archive.manifest;
-    await S.models.loadText(await E.cachedBytes(S.archive.url(m.text_model)));
-  }
+  const m = S.archive.manifest;
+  if (S.models.textLoaded) await S.models.loadText(await E.cachedBytes(S.archive.url(m.text_model)));
+  if (S.models.findingsLoaded) await S.models.loadFindings(await E.cachedBytes(S.archive.url(m.findings.model)));
   S.gpuFallback = true;
   S.backend = "wasm";
 }
@@ -374,6 +374,7 @@ async function setQuery(blob, example) {
     drawPicker();
     renderRegionStatus();
     if (S.archive) renderExamples();
+    if (S.ready && rankBy() === "findings") ensureFindings().catch((e) => console.warn("findings model:", e));  // start early
   } catch (e) {
     err.innerHTML = T("web_decode_error", { e: (e && e.message) || e });
     err.hidden = false;
@@ -546,6 +547,65 @@ function renderKwOptions() {
   $("#sr-kw-options").hidden = !$("#sr-text").value.trim();
 }
 
+// "Rank similar exams by": same findings (projected RAD-DINO, the default) or same appearance (BiomedCLIP)
+const rankBy = () => (S.archive && S.archive.manifest.findings
+  && (document.querySelector('input[name="sr-rank"]:checked') || {}).value) || "appearance";
+
+function renderRankInfo() {
+  const f = S.archive.manifest.findings;
+  $("#sr-rank").hidden = !f;
+  if (!f) return;
+  $("#sr-rank-info").innerHTML = T("rank_info", { old: f.p10[0], new: f.p10[1] }) + " "
+    + T("web_findings_model", { mb: mb(S.archive.manifest.files[f.model].bytes) });
+}
+
+// the projected archive and RAD-DINO + head: downloaded once, the first time an image is searched by findings
+async function ensureFindings() {
+  const a = S.archive, f = a.manifest.findings;
+  if (a.proj && S.models.findingsLoaded) return;
+  if (!S.findingsLoading) {
+    S.findingsLoading = (async () => {
+      if (!a.proj) {
+        const buf = await E.cachedBytes(a.url(`${f.archive}?v=${f.version}`), progressFor("web_what_findings", a.manifest.files[f.archive].bytes));
+        a.proj = new Float32Array(buf);
+        a.projDim = f.dim;
+      }
+      if (!S.models.findingsLoaded) {
+        const buf = await E.cachedBytes(a.url(f.model), progressFor("web_what_findings", a.manifest.files[f.model].bytes));
+        setStatus("web_starting");
+        await S.models.loadFindings(buf);
+      }
+      readyStatus();
+    })();
+    S.findingsLoading.catch(() => { S.findingsLoading = null; });
+  }
+  await S.findingsLoading;
+}
+
+async function findingsEmbedding() {
+  const q = S.query, f = S.archive.manifest.findings;
+  if (!q.findings) {
+    const run = async () => {
+      setStatus(S.findingsMs ? "web_findings_busy_s" : "web_findings_busy", { s: Math.max(1, Math.round(S.findingsMs / 1000)) });
+      const t = performance.now();
+      const e = await S.models.embedFindings(E.findingsPixels(q.rgb, q.width, q.height, f.size, f.mean, f.std), f.size);
+      S.findingsMs = performance.now() - t;
+      readyStatus();
+      return e;
+    };
+    try {
+      q.findings = await run();
+    } catch (err) {                                      // WebGPU can fail on the larger model: WebAssembly instead
+      if (S.backend !== "webgpu") throw err;
+      console.warn("WebGPU failed:", err, "- falling back to WebAssembly");
+      await useWasm(S.archive.url(S.archive.manifest.image_model));
+      readyStatus();
+      q.findings = await run();
+    }
+  }
+  return q.findings;
+}
+
 function renderTextInfo() {
   const m = S.archive.manifest;
   $("#sr-model-info").innerHTML = md(esc(m.text_note[lang()] || m.text_note.en)) + " "
@@ -649,7 +709,18 @@ async function search() {
       ({ out, kres } = await runKeyword(text, q, opts, kwMode()));
       mode = q ? "keyword_image" : "keyword";
     } else {
-      out = E.imageSearch(S.archive, q.embedding, opts);
+      if (rankBy() === "findings") {                     // app.SimiRadService.run with the findings ranking
+        const g = E.typeRefusal(S.archive, q.embedding, S.archive.scoresAll(q.embedding));
+        if (g.refusal) out = g.refusal;                  // no RAD-DINO download or pass for a refused image
+        else {
+          await ensureFindings();
+          out = E.findingsSearch(S.archive, q.embedding, await findingsEmbedding(), opts);
+        }
+        mode = "findings";
+        extra = [["rank_note", {}]];
+      } else {
+        out = E.imageSearch(S.archive, q.embedding, opts);
+      }
     }
     let results = [], reordered = false;
     if (out.status === "ok") {
@@ -791,7 +862,9 @@ function keywordMessage(v) {
 function summaryHtml(v) {
   const heat = $("#sr-heat").checked, grid = S.archive.manifest.heatmap;
   let s = isKeyword(v) ? keywordSummary(v) : plainSummary(v);
-  if (heat && !heatMode(v)) s += `<br><em>${T(v.mode === "region" ? "heat_not_region" : "heat_not_text")}</em>`;
+  if (heat && !heatMode(v)) {
+    s += `<br><em>${T({ region: "heat_not_region", findings: "heat_not_findings" }[v.mode] || "heat_not_text")}</em>`;
+  }
   else if (heat && grid.cards > 0 && grid.cards < v.results.length) s += `<br><em>${T("heat_limited", { n: grid.cards })}</em>`;
   return s;
 }
