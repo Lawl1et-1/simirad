@@ -28,23 +28,38 @@ STRINGS: dict[str, dict[str, str]] = {
               "identifiables ; utiliser une vraie archive exige l'accord d'un comité d'éthique et l'anonymisation."},
     "empty_state": {
         "en": "Upload a chest X-ray or pick an example, then press <strong>Find similar exams</strong>. The most "
-              "similar archived exams appear here, each next to its report when the source has one.",
+              "similar archived exams appear here, each next to its report when the source has one. Or type a "
+              "finding (pneumonia, pleural effusion...) to list the archived exams that have it.",
         "fr": "Déposez une radiographie thoracique ou choisissez un exemple, puis appuyez sur <strong>Trouver des "
               "examens similaires</strong>. Les examens archivés les plus similaires apparaissent ici, chacun à côté "
-              "de son compte rendu quand la source en a un."},
+              "de son compte rendu quand la source en a un. Ou tapez une anomalie (pneumonie, épanchement pleural...) "
+              "pour lister les examens archivés qui l'ont."},
     "missing_query": {
-        "en": "Upload a query image or a DICOM file, or type a text query.",
-        "fr": "Déposez une image requête ou un fichier DICOM, ou tapez une requête texte."},
+        "en": "Upload a query image or a DICOM file, or type a finding to search for.",
+        "fr": "Déposez une image requête ou un fichier DICOM, ou tapez une anomalie à rechercher."},
     # ---------------------------------------------------------------- controls (labels go through gr.I18n)
     "examples_label": {"en": "Example queries: held-out exams, not in the archive (select one)",
                        "fr": "Exemples : examens mis de côté, absents de l'archive (cliquez pour en choisir un)"},
     "query_label": {"en": "Query image (PNG or JPG)", "fr": "Image requête (PNG ou JPG)"},
     "query_alt": {"en": "Your query image", "fr": "Votre image requête"},
     "search": {"en": "Find similar exams", "fr": "Trouver des examens similaires"},
-    "text_label": {"en": "Text query (optional): alone, or with the image",
-                   "fr": "Requête texte (facultative) : seule ou avec l'image"},
-    "text_placeholder": {"en": "e.g. pleural effusion (press Enter to search)",
-                         "fr": "en anglais, ex. pleural effusion (Entrée pour chercher)"},
+    "text_label": {"en": "Find exams with a finding (optional): alone, or with the image",
+                   "fr": "Trouver les examens avec une anomalie (facultatif) : seule ou avec l'image"},
+    "text_placeholder": {"en": "e.g. pneumonia, or effusion and cardiomegaly (Enter to search)",
+                         "fr": "ex. pneumonie, ou épanchement et cardiomégalie (Entrée pour chercher)"},
+    "text_info": {
+        "en": "Looks up the findings you name in every archived exam's labels and report (no model, so no guessing), "
+              "in English or French: \u201cpneumonia\u201d, \u201ceffusion and cardiomegaly\u201d, \u201ceffusion "
+              "without pneumothorax\u201d. With an image too, the matching exams are ranked by similarity to it.",
+        "fr": "Cherche les anomalies nommées dans les étiquettes et le compte rendu de chaque examen archivé (sans "
+              "modèle, donc sans deviner), en français ou en anglais : « pneumonie », « épanchement et "
+              "cardiomégalie », « épanchement sans pneumothorax ». Avec une image en plus, les examens trouvés sont "
+              "classés par similarité avec elle."},
+    "kw_mode_label": {"en": "With several findings, find exams with", "fr": "Avec plusieurs anomalies, trouver les examens avec"},
+    "kw_all": {"en": "all of them", "fr": "toutes"},
+    "kw_any": {"en": "any of them", "fr": "au moins une"},
+    "kw_model_label": {"en": "Use the model-based text search instead (experimental, weak)",
+                       "fr": "Utiliser plutôt la recherche texte par modèle (expérimentale, faible)"},
     "text_weight": {"en": "Text weight when combined with an image (0 = image only, 1 = text only)",
                     "fr": "Poids du texte combiné à une image (0 = image seule, 1 = texte seul)"},
     "region_accordion": {"en": "Search a region only (optional)",
@@ -213,6 +228,65 @@ STRINGS: dict[str, dict[str, str]] = {
                             "contre {ch:.2f} au hasard)."},
     "verdict_short_weak": {"en": "weak", "fr": "faible"},
     "verdict_short_moderate": {"en": "moderate", "fr": "modérée"},
+    # ---------------------------------------------------------------- keyword search (keyword.py)
+    "kw_summary": {"en": "**{n:,} archived images match {what}**: {d:,} definite, {p:,} possible.",
+                   "fr": "**{n:,} images archivées correspondent à {what}** : {d:,} certaines, {p:,} possibles."},
+    "kw_what_all": {"en": "all of {a}", "fr": "toutes ces anomalies : {a}"},
+    "kw_what_any": {"en": "any of {a}", "fr": "au moins une de ces anomalies : {a}"},
+    "kw_without": {"en": " without {a}", "fr": " sans {a}"},
+    "kw_by_source": {"en": "By source: {s}.", "fr": "Par source : {s}."},
+    "kw_source_split": {"en": "{name} {n:,} ({d:,} definite, {p:,} possible)",
+                        "fr": "{name} {n:,} ({d:,} certaines, {p:,} possibles)"},
+    "kw_order_image": {"en": "Shown: definite matches first, then possible ones; within each, by similarity to your "
+                             "image (no similarity threshold applies).",
+                       "fr": "Affichage : correspondances certaines d'abord, puis possibles ; dans chaque groupe, par "
+                             "similarité avec votre image (aucun seuil de similarité n'est appliqué)."},
+    "kw_order_plain": {"en": "Shown: definite matches first, then possible ones, alternating between sources.",
+                       "fr": "Affichage : correspondances certaines d'abord, puis possibles, en alternant les sources."},
+    "kw_order_any": {"en": "Exams matching more of the findings come first.",
+                     "fr": "Les examens qui ont le plus de ces anomalies viennent d'abord."},
+    "kw_definitions": {
+        "en": "Definite: a label, a MeSH tag or a positive sentence of the report. Possible: only an uncertain "
+              "(\u201cmay represent\u201d) or past (\u201chistory of\u201d) mention. Negated mentions (\u201cno "
+              "pneumonia\u201d) never match.",
+        "fr": "Certaine : une étiquette, un terme MeSH ou une phrase positive du compte rendu. Possible : seulement "
+              "une mention incertaine (« may represent ») ou un antécédent (« history of »). Les mentions niées "
+              "(« no pneumonia ») ne correspondent jamais."},
+    "kw_unused": {"en": "Not used (no finding of the vocabulary): {w}.",
+                  "fr": "Non utilisés (aucune anomalie du vocabulaire) : {w}."},
+    "kw_no_report": {"en": "{s}: no reports in these sources, so their exams match on their labels only.",
+                     "fr": "{s} : pas de comptes rendus dans ces sources, leurs examens correspondent donc par leurs "
+                           "étiquettes seulement."},
+    "kw_no_concept": {
+        "en": "**No finding recognised in \u201c{q}\u201d.** Keyword search knows these findings (in English or French, "
+              "with common synonyms): {vocab}.",
+        "fr": "**Aucune anomalie reconnue dans « {q} ».** La recherche par mots-clés connaît ces anomalies (en "
+              "français ou en anglais, avec les synonymes courants) : {vocab}."},
+    "kw_try_model": {"en": "For other words, tick \u201c{label}\u201d under the search box (weak).",
+                     "fr": "Pour d'autres mots, cochez « {label} » sous le champ de recherche (faible)."},
+    "kw_only_exclude": {"en": "**Name a finding to look for:** \u201c{q}\u201d only says what to leave out.",
+                        "fr": "**Nommez une anomalie à chercher :** « {q} » dit seulement quoi écarter."},
+    "kw_no_match": {"en": "**No archived image matches {what}.**",
+                    "fr": "**Aucune image archivée ne correspond à {what}.**"},
+    "kw_no_match_filters": {"en": "**No archived image matches {what}** with the selected filters.",
+                            "fr": "**Aucune image archivée ne correspond à {what}** avec les filtres choisis."},
+    "kw_left_out_one": {"en": "{m} more image of a patient already shown was left out (one result per patient).",
+                        "fr": "{m} autre image d'un patient déjà affiché a été écartée (un résultat par patient)."},
+    "kw_left_out_many": {"en": "{m} more images of patients already shown were left out (one result per patient).",
+                         "fr": "{m} autres images de patients déjà affichés ont été écartées (un résultat par "
+                               "patient)."},
+    "kw_reordered": {"en": "Within each group, exams with a report are listed first.",
+                     "fr": "Dans chaque groupe, les examens avec un compte rendu sont listés d'abord."},
+    "kw_definite": {"en": "definite", "fr": "certaine"},
+    "kw_possible": {"en": "possible", "fr": "possible"},
+    "kw_why": {"en": "Why it matched", "fr": "Pourquoi il correspond"},
+    "kw_ev_label": {"en": "{src} label: \u201c{x}\u201d", "fr": "étiquette {src} : « {x} »"},
+    "kw_ev_mesh": {"en": "MeSH tag: \u201c{x}\u201d", "fr": "terme MeSH : « {x} »"},
+    "kw_ev_report": {"en": "report, {sec}: \u201c{x}\u201d", "fr": "compte rendu, {sec} : « {x} »"},
+    "kw_sec_report": {"en": "clinical note", "fr": "note clinique"},
+    "kw_status_uncertain": {"en": "uncertain wording", "fr": "formulation incertaine"},
+    "kw_status_historical": {"en": "a past illness", "fr": "un antécédent"},
+    "kw_borderline": {"en": "borderline", "fr": "limite"},
     # ---------------------------------------------------------------- about
     "about_archive": {"en": "**Archive.** {n} images from {s} sources, {r} with a report or clinical note.",
                       "fr": "**Archive.** {n} images de {s} sources, dont {r} avec un compte rendu ou une note "
@@ -258,6 +332,7 @@ FINDINGS_FR = {
     "fibrosis": "fibrose", "hernia": "hernie", "infiltration": "infiltrat", "mass": "masse", "nodule": "nodule",
     "pleural thickening": "épaississement pleural", "pneumonia": "pneumonie", "pneumothorax": "pneumothorax",
     "tuberculosis": "tuberculose", "opacity": "opacité", "granuloma": "granulome",
+    "bacterial pneumonia": "pneumonie bactérienne", "viral pneumonia": "pneumonie virale",   # keyword search
 }
 
 
@@ -321,8 +396,8 @@ def gradio_i18n():
     """gr.I18n with every control label, for Gradio's client-side translation."""
     import gradio as gr
 
-    keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_weight",
-            "region_accordion", "region_picker", "clear_region", "source_label", "finding_label", "topk_label",
-            "diverse_label", "reports_first_label", "heat_label", "dicom_accordion", "dicom_label",
+    keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_info", "kw_mode_label",
+            "kw_model_label", "region_accordion", "region_picker", "clear_region", "source_label", "finding_label",
+            "topk_label", "diverse_label", "reports_first_label", "heat_label", "dicom_accordion", "dicom_label",
             "viewer_accordion", "table_accordion", "about_accordion"]
     return gr.I18n(**{lang: {k: STRINGS[k][lang] for k in keys} for lang in LANGS})

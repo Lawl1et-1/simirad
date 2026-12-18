@@ -45,6 +45,15 @@ def gradio_colour(theme, name: str, dark: bool) -> str:
     return NAMED.get(value, value)
 
 
+# The app's keyword-search styles (app.CSS: .sr-tier-*, .sr-why mark), on the card and the evidence box backgrounds.
+KEYWORD_TEXT = {False: [("#0f766e", "background_fill_primary"), ("#0f766e", "background_fill_secondary"),
+                        ("#92400e", "background_fill_primary"), ("#92400e", "background_fill_secondary"),
+                        ("#134e4a", "#ccfbf1")],
+                True: [("#5eead4", "background_fill_primary"), ("#5eead4", "background_fill_secondary"),
+                       ("#fcd34d", "background_fill_primary"), ("#fcd34d", "background_fill_secondary"),
+                       ("#ccfbf1", "#134e4a")]}
+
+
 def gradio_rows():
     import sys
     from pathlib import Path
@@ -55,6 +64,9 @@ def gradio_rows():
             for fg, bg in pairs:
                 yield (f"gradio-{'dark' if dark else 'light'}", kind, fg, bg,
                        gradio_colour(THEME, fg, dark), gradio_colour(THEME, bg, dark), need)
+        for fg, bg in KEYWORD_TEXT[dark]:
+            yield (f"gradio-{'dark' if dark else 'light'}", "text", "keyword " + fg, bg, fg,
+                   bg if bg.startswith("#") else gradio_colour(THEME, bg, dark), 4.5)
 
 
 def main() -> int:

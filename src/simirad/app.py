@@ -36,6 +36,7 @@ from .guard import (GUARD_FILE, Guard, Outcome, diversify, guarded_search, knn_t
                     type_refusal)
 from .i18n import LANGS, STRINGS, DATASET_NAMES_FR, count, dec, findings as tr_findings, finding as tr_finding, normalize, tr
 from .index import SimiIndex, index_dir
+from .keyword import CONCEPTS, Evidence, KeywordIndex, KeywordResult, parse_query
 from .region import RegionIndex, box_to_cells, cell_features, cells_to_box, draw_box
 from .region import supports as region_supported
 from .textsearch import DEFAULT_WEIGHT, LazyTextEncoder, fuse, quality_note
@@ -189,6 +190,20 @@ html[data-lang="fr"] .l-en, html:not([data-lang="fr"]) .l-fr { display: none !im
 .sr-noreport { margin: 10px 0 0; color: var(--sr-muted); font-style: italic; }
 .sr-pill { display: inline-block; padding: 0 8px; margin-right: 6px; border-radius: 999px; font-size: .8rem;
   border: 1px solid var(--border-color-primary); color: var(--body-text-color); }
+/* keyword search: why an exam matched (scripts/contrast.py checks these colours) */
+.sr-why { margin: 10px 0 4px; padding: 7px 10px; border-left: 3px solid #0d9488; border-radius: var(--radius-md);
+  background: var(--background-fill-secondary); font-size: .9rem; }
+.sr-why-title { font-weight: 600; margin-bottom: 2px; }
+.sr-why ul { margin: 0; padding-left: 1.1em; }
+.sr-why li { margin: 3px 0; }
+.sr-why mark { background: #ccfbf1; color: #134e4a; padding: 0 2px; border-radius: 3px; }
+.dark .sr-why mark { background: #134e4a; color: #ccfbf1; }
+.sr-tier { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: .75rem; font-weight: 600;
+  border: 1px solid currentColor; }
+.sr-tier-definite { color: #0f766e; }
+.dark .sr-tier-definite { color: #5eead4; }
+.sr-tier-possible { color: #92400e; }
+.dark .sr-tier-possible { color: #fcd34d; }
 /* Accessibility: a focus ring that shows on white and around the teal button (Gradio's is white), and readable
    hints (Gradio's info, placeholder and upload greys are ~1.9:1 on white) */
 .gradio-container button:focus-visible, .gradio-container [role="button"]:focus-visible,
@@ -239,8 +254,12 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: lis
     cards = []
     for i, ((_, r), img) in enumerate(zip(results.iterrows(), images)):
         ds = _text(r, "dataset")
-        head = (f"#{int(r['rank'])} &middot; {escape(score_label)} {dec(r['score'], 3, lang)} &middot; "
-                f"{escape(dataset_name(ds, lang))}")
+        bits = [f"#{int(r['rank'])}"]
+        if _text(r, "tier"):        # keyword search: definite / possible
+            bits.append(f"<span class='sr-tier sr-tier-{r['tier']}'>{escape(tr('kw_' + r['tier'], lang))}</span>")
+        if not pd.isna(r["score"]):
+            bits.append(f"{escape(score_label)} {dec(r['score'], 3, lang)}")
+        head = " &middot; ".join(bits + [escape(dataset_name(ds, lang))])
         meta_bits = [b for b in (_text(r, "institution") + (f", {_text(r, 'country')}" if _text(r, "country") else ""),
                                  _view(r, lang), f"{_text(r, 'sex')} {_text(r, 'age')}".strip(),
                                  tr("study", lang, id=_text(r, "study_id")) if _text(r, "study_id") else "") if b]
@@ -270,12 +289,41 @@ def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: lis
                      f"</figure><figure><figcaption>{tr('your_query', lang)}</figcaption>"
                      f"<img src='{image_data_uri(q_heat)}' alt='{q_alt}'></figure></div>"
                      f"<div class='sr-meta'>{tr('heat_caption', lang)}</div>")
+        why = evidence_html(r["evidence"], ds, lang) if "evidence" in r else ""
         cards.append(f"<article class='sr-card' aria-label='{escape(tr('result_aria', lang, n=int(r['rank'])), quote=True)}'>"
                      f"<div class='{media_class}'>{media}</div>"
                      f"<div class='sr-body'><div class='sr-head'>{head}</div>"
-                     f"<div class='sr-meta'>{escape(' · '.join(meta_bits))}</div>{report}"
+                     f"<div class='sr-meta'>{escape(' · '.join(meta_bits))}</div>{why}{report}"
                      f"<div class='sr-labels'>{labels}</div></div></article>")
     return "<div class='sr-results'>" + "".join(cards) + "</div>"
+
+
+def evidence_text(e: Evidence, ds: str, lang: str = "en") -> str:
+    """One piece of keyword-search evidence as HTML: the label, the MeSH tag, or the report clause with the
+    mention marked (reports stay in English, as written)."""
+    if e.kind == "report":
+        a, b = e.span
+        x = (f"<span lang='en'>{escape(e.detail[:a])}<mark>{escape(e.detail[a:b])}</mark>"
+             f"{escape(e.detail[b:])}</span>")
+        sec = tr(f"sec_{e.field}", lang).lower() if e.field in ("findings", "impression") else tr("kw_sec_report", lang)
+        out = tr("kw_ev_report", lang, sec=sec, x=x)
+    elif e.kind == "mesh":
+        out = tr("kw_ev_mesh", lang, x=f"<span lang='en'>{escape(e.detail)}</span>")
+    else:
+        out = tr("kw_ev_label", lang, src=escape(dataset_name(ds, lang)), x=f"<span lang='en'>{escape(e.detail)}</span>")
+    if e.status != "positive":
+        out += f" ({tr('kw_borderline' if e.kind == 'mesh' else 'kw_status_' + e.status, lang)})"
+    return out
+
+
+def evidence_html(evidence, ds: str, lang: str = "en", per_finding: int = 2) -> str:
+    """'Why it matched': up to `per_finding` pieces of evidence for each matched finding."""
+    if not isinstance(evidence, dict) or not evidence:
+        return ""
+    items = "".join(f"<li><span class='sr-tier sr-tier-{e.tier}'>{escape(tr('kw_' + e.tier, lang))}</span> "
+                    f"<b>{escape(tr_finding(c, lang))}</b>: {evidence_text(e, ds, lang)}</li>"
+                    for c, evs in evidence.items() for e in evs[:per_finding])
+    return f"<div class='sr-why'><div class='sr-why-title'>{tr('kw_why', lang)}</div><ul>{items}</ul></div>"
 
 
 class SimiRadService:
@@ -298,6 +346,7 @@ class SimiRadService:
         self.hosted = False
         self._archive_emb = None
         meta = index.meta
+        self.keywords = KeywordIndex(meta)       # keyword search on labels and reports (built on first use)
         self.datasets = sorted(meta["dataset"].unique())
         self.label_counts = meta.groupby(["dataset", "label"]).size().rename("n").reset_index()
 
@@ -449,6 +498,42 @@ class SimiRadService:
             msg += " " + left_out_message(left_out, len(plain), continued, lang)
         return Outcome("ok", res, ts, float(res["score"].max()), 0, msg, left_out)
 
+    def run_keyword(self, text: str, image: Image.Image | None = None, k: int = 5, datasets=None, findings=None,
+                    mode: str = "all", diversified: bool = True, lang: str = "en") -> tuple[Outcome, KeywordResult]:
+        """Keyword search (keyword.py): archived exams whose labels or report name the query's findings. With an
+        image, the image-type check runs and the matches are ranked by similarity to it within each evidence group
+        (no similarity threshold: the keywords decide what matches)."""
+        query = parse_query(text)
+        ts, sim, empty = float("nan"), None, self.index.meta.iloc[0:0]
+        if not query.include:
+            return Outcome("no_concept", empty, ts, None, 0, ""), KeywordResult(query, mode, [], {})
+        if image is not None:
+            q = self.encode_query(image)
+            if self.guard is not None:
+                refusal = type_refusal(self.index, self.guard, q, lang)
+                if refusal is not None:
+                    return refusal, KeywordResult(query, mode, [], {})
+                ts = float(knn_type_scores(self.index, q, self.guard.k)[0])
+            sim = self.archive_embeddings() @ q
+        mask = self.index.filter_mask(None, datasets or None, findings or None)
+        kres = self.keywords.search(query, mode, mask, sim)
+        if not kres.matches:
+            return Outcome("no_match", empty, ts, None, 0, ""), kres
+        top = kres.matches[:min(len(kres.matches), max(5 * k, 50) if diversified else k)]
+        ids = np.array([m.row for m in top], dtype=np.int64)
+        res = self.index.results(ids, sim[ids] if sim is not None else np.full(len(ids), np.nan, np.float32))
+        res["tier"] = [m.tier for m in top]
+        res["matched"] = [m.n for m in top]
+        res["evidence"] = [m.evidence for m in top]
+        plain = res.head(k)
+        res = diversify(res, self.index, k) if diversified else plain
+        left_out = len(set(plain.index) - set(res.index))
+        res = res.reset_index(drop=True)
+        res["rank"] = np.arange(1, len(res) + 1)
+        msg = tr("kw_left_out_one" if left_out == 1 else "kw_left_out_many", lang, m=left_out) if left_out else ""
+        best = float(np.nanmax(res["score"])) if sim is not None else None
+        return Outcome("ok", res, ts, best, 0, msg, left_out), kres
+
     def search(self, image: Image.Image, k: int = 5, datasets=None, labels=None) -> pd.DataFrame:
         return self.run(image, k, datasets, labels).results
 
@@ -512,22 +597,27 @@ class ResultView:
 
 def search_view(service: SimiRadService, query: Image.Image | None, k: int, datasets=None, labels=None,
                 findings=None, diversified: bool = True, reports_first: bool = True, box=None, text: str | None = None,
-                weight: float = DEFAULT_WEIGHT, lang: str = "en") -> ResultView:
-    """Run one search: region search when `box` is given (and region features exist), text or image + text when
-    `text` is given (and the text encoder exists), else image search. With `reports_first`, exams that have a
-    report are listed before those without one; each keeps its similarity rank (#n)."""
+                weight: float = DEFAULT_WEIGHT, lang: str = "en", kw_mode: str = "all",
+                use_model: bool = False) -> ResultView:
+    """Run one search: region search when `box` is given (and region features exist); keyword search when `text`
+    is given (alone or with the image), or the model-based text search instead when `use_model` (and the text
+    encoder exists); else image search. With `reports_first`, exams that have a report are listed before those
+    without one; each keeps its rank (#n)."""
     lang = normalize(lang)
     windows, mode, extra = {}, "image", ""
-    text = (text or "").strip() if service.text_encoder is not None else ""
+    text = (text or "").strip()
     if query is not None and box is not None and service.regions is not None:
         out, windows = service.run_region(query, box, k, datasets, findings, diversified, lang)
         mode = "region"
         if text:
             extra = " " + tr("text_unused", lang)
-    elif text:
+    elif text and use_model and service.text_encoder is not None:
         out = service.run_text(text, query, weight, k, datasets, findings, diversified, lang)
         mode = "text" if query is None else "combined"
         extra = " " + _in_lang(service.text_short, lang)
+    elif text:
+        out, kres = service.run_keyword(text, query, k, datasets, findings, kw_mode, diversified, lang)
+        return keyword_view(service, out, kres, query, bool(datasets or findings), reports_first, lang)
     else:
         out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified,
                           lang=lang)
@@ -551,19 +641,87 @@ def search_view(service: SimiRadService, query: Image.Image | None, k: int, data
     return ResultView(summary, res, images, query, mode=mode, score_label=label, lang=lang)
 
 
+def _names(concepts, lang: str) -> str:
+    return ", ".join(f"**{escape(tr_finding(c, lang))}**" for c in concepts)
+
+
+def keyword_what(kres: KeywordResult, lang: str) -> str:
+    """'**pneumonia**', 'all of **effusion**, **cardiomegaly** without **pneumothorax**' (markdown)."""
+    q = kres.query
+    what = _names(q.include, lang) if len(q.include) == 1 else \
+        tr("kw_what_any" if kres.mode == "any" else "kw_what_all", lang, a=_names(q.include, lang))
+    return what + (tr("kw_without", lang, a=_names(q.exclude, lang)) if q.exclude else "")
+
+
+def keyword_reports_first(res: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
+    """Exams with a report first within each evidence group (tier, matched findings); the group order is kept."""
+    if res.empty:
+        return res, False
+    with_report = res.apply(has_report, axis=1).to_numpy(bool)
+    keys = list(zip(res["tier"].map({"definite": 0, "possible": 1}), -res["matched"], ~with_report))
+    order = sorted(range(len(res)), key=lambda i: keys[i])
+    return res.iloc[order], order != list(range(len(res)))
+
+
+def keyword_view(service: SimiRadService, out: Outcome, kres: KeywordResult, query: Image.Image | None,
+                 filtered: bool, reports_first: bool, lang: str) -> ResultView:
+    """Summary and results of a keyword search (see SimiRadService.run_keyword)."""
+    mode = "keyword" if query is None else "keyword_image"
+    q = kres.query
+    notes = [tr("kw_unused", lang, w=", ".join(q.unused))] if q.unused else []
+    if out.status == "no_concept":
+        msg = tr("kw_only_exclude", lang, q=escape(q.text)) if q.exclude else tr(
+            "kw_no_concept", lang, q=escape(q.text), vocab=", ".join(tr_finding(c, lang) for c in CONCEPTS))
+        if service.text_encoder is not None and not q.exclude:
+            msg += " " + tr("kw_try_model", lang, label=tr("kw_model_label", lang))
+        return ResultView(msg, pd.DataFrame(columns=TABLE_COLUMNS), [], query, mode=mode, lang=lang)
+    if out.status != "ok":
+        msg = out.message if out.status == "unsupported" else \
+            tr("kw_no_match_filters" if filtered else "kw_no_match", lang, what=keyword_what(kres, lang))
+        if notes:
+            msg += "  \n_" + " ".join(notes) + "_"
+        return ResultView(msg, pd.DataFrame(columns=TABLE_COLUMNS), [], query, mode=mode, lang=lang)
+    res, reordered = keyword_reports_first(out.results) if reports_first else (out.results, False)
+    images = [service.display_image(r) for _, r in res.iterrows()]
+    d = sum(c["definite"] for c in kres.counts.values())
+    p = sum(c["possible"] for c in kres.counts.values())
+    parts = []
+    for ds in sorted(kres.counts, key=lambda x: -sum(kres.counts[x].values())):
+        c = kres.counts[ds]
+        name = dataset_name(ds, lang)
+        parts.append(tr("kw_source_split", lang, name=name, n=c["definite"] + c["possible"], d=c["definite"],
+                        p=c["possible"]) if c["possible"] else f"{name} {count(c['definite'], lang)}")
+    lines = [tr("kw_summary", lang, n=kres.total, what=keyword_what(kres, lang), d=d, p=p),
+             tr("kw_by_source", lang, s=" · ".join(parts)),
+             tr("kw_order_image" if query is not None else "kw_order_plain", lang)
+             + (" " + tr("kw_order_any", lang) if kres.mode == "any" and len(q.include) > 1 else "")]
+    no_report = [dataset_name(ds, lang) for ds in sorted(kres.counts) if ds not in service.keywords.report_datasets]
+    if no_report:
+        notes.append(tr("kw_no_report", lang, s=", ".join(no_report)))
+    if reordered:
+        notes.append(tr("kw_reordered", lang))
+    if out.message:
+        notes.append(out.message)
+    notes.append(tr("kw_definitions", lang))
+    summary = "  \n".join(lines) + "  \n_" + " ".join(notes) + "_"
+    return ResultView(summary, res, images, query, mode=mode, score_label=tr("score_image", lang), lang=lang)
+
+
 def view_outputs(service: SimiRadService, view: ResultView, heatmaps: bool = False):
     """(summary markdown, cards html, gallery items, metadata table) for a search."""
     res, lang = view.results, view.lang
     if res.empty:
         return view.summary, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
     summary = view.summary
-    if heatmaps and view.mode != "image":
+    if heatmaps and view.mode not in ("image", "keyword_image"):
         summary += "  \n_" + tr("heat_not_region" if view.mode == "region" else "heat_not_text", lang) + "_"
         heatmaps = False
     elif heatmaps and 0 < service.heat_max < len(res):
         summary += "  \n_" + tr("heat_limited", lang, n=service.heat_max) + "_"
     cards = render_cards(res, view.images, service.overlays(view) if heatmaps else None, view.score_label, lang)
-    gallery_items = [(im, f"#{r['rank']} {dec(r['score'], 3, lang)} · {r['label']}") for im, (_, r) in zip(view.images, res.iterrows())]
+    gallery_items = [(im, f"#{r['rank']} " + (tr(f"kw_{r['tier']}", lang) if "tier" in r and pd.isna(r["score"])
+                                              else dec(r["score"], 3, lang)) + f" · {r['label']}")
+                     for im, (_, r) in zip(view.images, res.iterrows())]
     tab = res.assign(score=res["score"].astype("float64").round(4)).reindex(columns=TABLE_COLUMNS, fill_value="")
     return summary, cards, gallery_items, tab
 
@@ -590,13 +748,14 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
     examples = examples or []
     heat_info = {lang: tr("heat_note", lang) + (tr("heat_note_cpu", lang, n=service.heat_max, s=service.heat_seconds)
                                                 if service.heat_max > 0 else "") for lang in LANGS}
-    text_info = {lang: _in_lang(service.text_note, lang) for lang in LANGS}
-    keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_weight",
-            "region_accordion", "region_picker", "clear_region", "source_label", "finding_label", "topk_label",
-            "diverse_label", "reports_first_label", "heat_label", "dicom_accordion", "dicom_label",
-            "viewer_accordion", "table_accordion", "about_accordion"]
+    model_info = {lang: _in_lang(service.text_note, lang) for lang in LANGS}
+    keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_info",
+            "kw_mode_label", "kw_model_label", "region_accordion", "region_picker", "clear_region", "source_label",
+            "finding_label", "topk_label", "diverse_label", "reports_first_label", "heat_label", "dicom_accordion",
+            "dicom_label", "viewer_accordion", "table_accordion", "about_accordion"]
     i18n = gr.I18n(**{lang: {**{k: STRINGS[k][lang] for k in keys}, "heat_info": heat_info[lang],
-                             "text_info": text_info[lang]} for lang in LANGS})
+                             "model_info": model_info[lang]} for lang in LANGS})
+    kw_choices = lambda lang: [(tr("kw_all", lang), "all"), (tr("kw_any", lang), "any")]  # noqa: E731
     with gr.Blocks(title="SimiRad", analytics_enabled=False) as demo:
         lang_state = gr.State("en")
         gr.HTML(f"<h1>SimiRad</h1><p>{both('tagline')}</p>", elem_id="sr-header")
@@ -611,9 +770,11 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
                                  alt_text=tr("query_alt", "en"), elem_id="sr-query")
                 btn = gr.Button(i18n("search"), variant="primary", size="lg", elem_id="sr-search")
                 text_q = gr.Textbox(label=i18n("text_label"), lines=1, max_lines=3,
-                                    placeholder=i18n("text_placeholder"), info=i18n("text_info"),
-                                    visible=service.text_encoder is not None, elem_id="sr-text")
-                text_w = gr.Slider(0.0, 1.0, value=DEFAULT_WEIGHT, step=0.1, visible=False, label=i18n("text_weight"))
+                                    placeholder=i18n("text_placeholder"), info=i18n("text_info"), elem_id="sr-text")
+                kw_mode = gr.Radio(kw_choices("en"), value="all", label=i18n("kw_mode_label"), visible=False,
+                                   elem_id="sr-kw-mode")
+                use_model = gr.Checkbox(value=False, label=i18n("kw_model_label"), info=i18n("model_info"),
+                                        visible=False, elem_id="sr-use-model")
                 with gr.Accordion(i18n("region_accordion"), open=False, visible=service.regions is not None,
                                   elem_id="sr-region"):
                     region_picker = gr.Image(type="pil", interactive=False, height=260, buttons=[], elem_id="sr-picker",
@@ -654,7 +815,8 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
             if examples:
                 updates.append(gr.Gallery(value=[(p, caption(lab, lang)) for p, lab in examples]))
             updates += [gr.Dropdown(choices=service.source_choices(lang)),
-                        gr.Dropdown(choices=service.finding_choices(default_datasets, lang)), tr("region_idle", lang)]
+                        gr.Dropdown(choices=service.finding_choices(default_datasets, lang)), tr("region_idle", lang),
+                        gr.Radio(choices=kw_choices(lang))]
             return updates
 
         def on_datasets(ds, lang):
@@ -700,14 +862,15 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
         def on_clear(img, lang):
             return picker_view(img, None), None, tr("region_idle", lang)
 
-        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, weight, lang):
+        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, mode, model, lang):
             query = _read_query(img, dcm)
             text = (text or "").strip()
             if query is None and not text:
                 raise gr.Error(tr("missing_query", lang))
             topk = int(min(20, max(1, topk or 5)))
             box = box_state.get("box") if (box_state and dcm is None) else None
-            view = search_view(service, query, topk, ds, None, lb, div, first, box, text, weight, lang)
+            view = search_view(service, query, topk, ds, None, lb, div, first, box, text, DEFAULT_WEIGHT, lang,
+                               mode or "all", bool(model))
             text, html, items, tab = view_outputs(service, view, show_heat)
             shown = bool(html)
             return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown), view
@@ -718,17 +881,20 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
             summary_md, html = view_outputs(service, view, show_heat)[:2]
             return html, summary_md
 
-        load_outputs = [lang_state] + ([example_strip] if examples else []) + [datasets, labels, region_status]
+        load_outputs = [lang_state] + ([example_strip] if examples else []) + [datasets, labels, region_status,
+                                                                                kw_mode]
         demo.load(on_load, inputs=None, outputs=load_outputs)
         if examples:
             example_strip.select(on_example, None, [image, dicom])
         datasets.change(on_datasets, inputs=[datasets, lang_state], outputs=labels)
-        search_inputs = [image, dicom, datasets, labels, k, diverse, reports_first, heat, box_state, text_q, text_w,
-                         lang_state]
+        search_inputs = [image, dicom, datasets, labels, k, diverse, reports_first, heat, box_state, text_q, kw_mode,
+                         use_model, lang_state]
         search_outputs = [summary, cards, gallery, table, viewer, table_box, view_state]
         btn.click(on_search, inputs=search_inputs, outputs=search_outputs)
         text_q.submit(on_search, inputs=search_inputs, outputs=search_outputs)
-        text_q.change(lambda t: gr.Slider(visible=bool((t or "").strip())), inputs=text_q, outputs=text_w)
+        text_q.change(lambda t: (gr.Radio(visible=bool((t or "").strip())),
+                                 gr.Checkbox(visible=bool((t or "").strip()) and service.text_encoder is not None)),
+                      inputs=text_q, outputs=[kw_mode, use_model])
         image.change(on_query, inputs=[image, lang_state], outputs=[region_picker, box_state, region_status])
         region_picker.select(on_pick, inputs=[image, box_state, lang_state],
                              outputs=[region_picker, box_state, region_status])

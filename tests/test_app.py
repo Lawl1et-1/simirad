@@ -188,17 +188,21 @@ def test_text_and_combined_modes(tmp_path):
             return emb[[25]]                       # the text "means" archive image 25 (a blob)
 
     service.text_encoder, service.text_note, service.text_short = FakeText(), "Experimental, weak.", "Weak."
-    view = app.search_view(service, None, 3, text="a blob", diversified=False)
+    view = app.search_view(service, None, 3, text="a blob", diversified=False, use_model=True)
     assert view.mode == "text" and view.score_label == "text match"
     assert int(view.results.iloc[0]["index_id"]) == 25 and "not calibrated" in view.summary
     assert "Weak." in view.summary and "\u201ca blob\u201d" in view.summary
     stripes = Image.fromarray(images[2])           # a vertical-stripes image + the blob text
     image_only = app.search_view(service, stripes, 5, diversified=False)
-    both = app.search_view(service, stripes, 5, text="a blob", weight=0.7, diversified=False)
+    both = app.search_view(service, stripes, 5, text="a blob", weight=0.7, diversified=False, use_model=True)
     assert both.mode == "combined" and both.score_label == "combined score"
     assert (both.results["label"] == "blob").sum() > (image_only.results["label"] == "blob").sum()
-    service.text_encoder = None                    # no text tower (e.g. ResNet50): text is ignored
-    assert app.search_view(service, stripes, 3, text="a blob").mode == "image"
+    keyword = app.search_view(service, stripes, 3, text="a blob")    # default: keyword search, no model
+    assert keyword.mode == "keyword_image" and "No finding recognised" in keyword.summary
+    assert "model-based text search" in keyword.summary              # offered when the text tower exists
+    service.text_encoder = None                    # no text tower (e.g. ResNet50): the model option is not offered
+    v = app.search_view(service, stripes, 3, text="a blob", use_model=True)
+    assert v.mode == "keyword_image" and "model-based" not in v.summary
 
 
 def test_ui_wiring_examples_load_the_query_and_the_picker_takes_clicks(tmp_path):
@@ -337,3 +341,74 @@ def test_french_number_typography():
     assert count(14579, "fr") == "14\u202f579" and count(14579, "en") == "14,579"
     msg = tr("unsupported", "fr", k=10, ts=0.5773, thr=0.8595, types="radiographie thoracique")
     assert "0,577" in msg and "0,860" in msg and "0.577" not in msg
+
+
+def _keyword_service(tmp_path):
+    """A toy archive with IU-style reports and MeSH tags, NIH-style labels and Kermany-style folders."""
+    from conftest import make_toy_images
+
+    import simirad.app as app
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.index import SimiIndex
+
+    enc = ToyEncoder(size=16)
+    images, _ = make_toy_images(n_per_class=2, size=32, seed=0)
+    images = images[:6]
+    paths = [str(tmp_path / f"{i}.png") for i in range(len(images))]
+    for im, path in zip(images, paths):
+        Image.fromarray(im).save(path)
+    rows = [  # dataset, label, mesh, indication, findings, impression
+        ("iu_xray", "pneumonia", "Pneumonia/lung/lower lobe/right", "Fever.", "Right lower lobe consolidation.",
+         "Right lower lobe pneumonia."),
+        ("iu_xray", "normal", "normal", "Rule out pneumonia.", "The lungs are clear.",
+         "No evidence of pneumonia."),                                       # negated + indication: no match
+        ("iu_xray", "opacity", "Opacity/lung/base/left", "Cough.", "Patchy left basilar opacity.",
+         "This may represent pneumonia."),                                   # uncertain: possible
+        ("nih_cxr14", "Pneumonia|Effusion", "", "", "", ""),
+        ("kermany", "viral pneumonia", "", "", "", ""),
+        ("kermany", "normal", "", "", "", ""),
+    ]
+    meta = pd.DataFrame([{"item_id": f"t{i}", "dataset": d, "label": lab, "mesh": mesh, "indication": ind,
+                          "findings": fin, "impression": imp, "report": "", "patient_id": f"p{i}", "study_id": f"s{i}",
+                          "image_path": paths[i], "store": "", "store_row": 0}
+                         for i, (d, lab, mesh, ind, fin, imp) in enumerate(rows)])
+    idx = SimiIndex(enc.dim, model="toy")
+    idx.add(enc.encode(images), meta)
+    service = app.SimiRadService(load_config(), idx, enc, guard=None)
+    service.image_size = 32
+    return app, service, images
+
+
+def test_keyword_mode_finds_labels_and_reports_and_explains_why(tmp_path):
+    app, service, images = _keyword_service(tmp_path)
+    view = app.search_view(service, None, 10, text="pneumonia", diversified=False)
+    assert view.mode == "keyword"
+    ids = view.results["item_id"].tolist()
+    assert set(ids) == {"t0", "t2", "t3", "t4"}                 # t1: negated in the report, indication not read
+    assert ids[-1] == "t2" and set(view.results["tier"][:3]) == {"definite"}   # possible after definite
+    assert "4 archived images match" in view.summary and "3 definite, 1 possible" in view.summary
+    assert "Kermany pediatric 1" in view.summary and "match on their labels only" in view.summary
+    summary, cards, _, _ = app.view_outputs(service, view)
+    assert "Why it matched" in cards and "<mark>pneumonia</mark>" in cards
+    assert "NIH ChestX-ray14 label" in cards and "MeSH tag" in cards and "uncertain wording" in cards
+    assert cards.count("No report in this source") == 2           # NIH and Kermany, shown as information
+    fr = app.search_view(service, None, 10, text="pneumonie virale", diversified=False, lang="fr")
+    assert fr.results["item_id"].tolist() == ["t4"] and "certaine" in app.view_outputs(service, fr)[1]
+
+
+def test_keyword_mode_with_an_image_ranks_by_similarity_within_each_group(tmp_path):
+    app, service, images = _keyword_service(tmp_path)
+    query = Image.fromarray(images[4])                            # looks like t4 (Kermany, viral pneumonia)
+    view = app.search_view(service, query, 10, text="pneumonia", diversified=False, reports_first=False)
+    assert view.mode == "keyword_image"
+    definite = view.results[view.results["tier"] == "definite"]
+    assert definite["item_id"].iloc[0] == "t4"
+    assert list(definite["score"]) == sorted(definite["score"], reverse=True)
+    assert view.results["tier"].iloc[-1] == "possible"
+    none = app.search_view(service, None, 10, text="effusion without pneumonia", diversified=False)
+    assert none.results.empty and "No archived image matches" in none.summary
+    both = app.search_view(service, None, 10, text="pneumonia and effusion", diversified=False)
+    assert both.results["item_id"].tolist() == ["t3"]
+    either = app.search_view(service, None, 10, text="effusion or viral pneumonia", diversified=False)
+    assert set(either.results["item_id"]) == {"t3", "t4"}
