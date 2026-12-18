@@ -134,6 +134,31 @@ STRINGS: dict[str, dict[str, str]] = {
                     "fr": "La requête texte n'est pas utilisée en recherche par région."},
     # ---------------------------------------------------------------- score names
     "score_image": {"en": "similarity", "fr": "similarité"},
+    "score_findings": {"en": "finding similarity", "fr": "similarité d'anomalies"},
+    "what_findings": {"en": "archived exams with the most similar findings",
+                      "fr": "examens archivés aux anomalies les plus similaires"},
+    "rank_label": {"en": "Rank similar exams by", "fr": "Classer les examens similaires par"},
+    "rank_findings": {"en": "Same findings (default)", "fr": "Mêmes anomalies (par défaut)"},
+    "rank_appearance": {"en": "Same appearance", "fr": "Même aspect"},
+    "rank_info": {
+        "en": "Same findings: a chest X-ray model (RAD-DINO) with a projection trained for findings; it finds exams "
+              "with the query's findings more often (precision@10 {old:.2f} to {new:.2f} on held-out queries). Same "
+              "appearance: BiomedCLIP's visual similarity. The image check and similarity threshold use BiomedCLIP in "
+              "both.",
+        "fr": "Mêmes anomalies : un modèle de radiographie thoracique (RAD-DINO) avec une projection entraînée sur les "
+              "anomalies ; il retrouve plus souvent des examens avec les anomalies de la requête (précision@10 de "
+              "{old:.2f} à {new:.2f} sur des requêtes de test). Même aspect : la similarité visuelle de BiomedCLIP. La "
+              "vérification du type d'image et le seuil de similarité utilisent BiomedCLIP dans les deux cas."},
+    "rank_note": {
+        "en": "Ranked by finding similarity (RAD-DINO, projected); the image check and the similarity threshold use "
+              "BiomedCLIP.",
+        "fr": "Classés par similarité d'anomalies (RAD-DINO, projeté) ; la vérification du type d'image et le seuil "
+              "de similarité utilisent BiomedCLIP."},
+    "heat_not_findings": {
+        "en": "Heatmaps explain BiomedCLIP's visual similarity, not the finding ranking: choose \u201cSame "
+              "appearance\u201d to see them.",
+        "fr": "Les cartes expliquent la similarité visuelle de BiomedCLIP, pas le classement par anomalies : "
+              "choisissez « Même aspect » pour les voir."},
     "score_region": {"en": "region similarity", "fr": "similarité de région"},
     "score_text": {"en": "text match", "fr": "correspondance texte"},
     "score_combined": {"en": "combined score", "fr": "score combiné"},
@@ -180,6 +205,14 @@ STRINGS: dict[str, dict[str, str]] = {
               "calibrated similarity threshold of {thr:.3f} for {ds}. No results are shown.",
         "fr": "**Aucun examen similaire trouvé.** L'examen le plus proche dans l'archive sélectionnée obtient "
               "{s:.3f}, sous le seuil de similarité calibré de {thr:.3f} pour {ds}. Aucun résultat n'est affiché."},
+    "gated_one": {"en": "{s}: no exam there looks similar enough to your image (its closest exam is below the "
+                        "archive's similarity threshold), so none is shown.",
+                  "fr": "{s} : aucun examen n'y ressemble assez à votre image (le plus proche est sous le seuil de "
+                        "similarité de l'archive), aucun n'est donc affiché."},
+    "gated_many": {"en": "{s}: no exam there looks similar enough to your image (the closest is below each "
+                         "archive's similarity threshold), so none is shown.",
+                   "fr": "{s} : aucun examen n'y ressemble assez à votre image (le plus proche est sous le seuil de "
+                         "similarité de chaque archive), aucun n'est donc affiché."},
     "hidden_one": {"en": "{h} of the {n} most similar images is below the similarity threshold of its archive and "
                          "hidden.",
                    "fr": "{h} des {n} images les plus similaires est sous le seuil de similarité de son archive et "

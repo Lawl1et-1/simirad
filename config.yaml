@@ -191,6 +191,7 @@ app:
   model: biomedclip
   index_type: flat
   top_k: 5
+  ranking: findings            # default "Rank by": findings (projected RAD-DINO, results/findings.md) | appearance (BiomedCLIP)
   default_datasets: []          # source filter pre-selected in the UI; empty = all sources
   example_datasets: [iu_xray, nih_cxr14, kermany]  # example queries (publishable sources only: no NLM TB images)
   heatmap_grid: 7               # occlusion grid (cells per side) for the similarity heatmaps

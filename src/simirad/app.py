@@ -37,6 +37,7 @@ from .guard import (GUARD_FILE, Guard, Outcome, diversify, guarded_search, knn_t
 from .i18n import LANGS, STRINGS, DATASET_NAMES_FR, count, dec, findings as tr_findings, finding as tr_finding, normalize, tr
 from .index import SimiIndex, index_dir
 from .keyword import CONCEPTS, Evidence, KeywordIndex, KeywordResult, Query, parse_query
+from .projected import RANK_P10, RANKINGS, load_ranking, projected_search
 from .region import RegionIndex, box_to_cells, cell_features, cells_to_box, draw_box
 from .region import supports as region_supported
 from .textsearch import DEFAULT_WEIGHT, LazyTextEncoder, fuse, quality_note
@@ -342,6 +343,10 @@ class SimiRadService:
         self.regions: RegionIndex | None = None   # set by load_service when region features exist
         self.text_encoder = None                   # set by load_service for BiomedCLIP (shared text/image space)
         self.finding_model = None                  # finding classifier (findings.FindingPredictor), when trained
+        self.ranking = None                        # projected RAD-DINO (projected.py): the "same findings" ranking
+        self.rank_default = (app_cfg.get("ranking") or "findings") if (app_cfg.get("ranking") or "findings") in RANKINGS \
+            else "findings"
+        self.rank_p10: tuple[float, float] | None = None   # test P@10, app today -> same findings (rank_info)
         self._q_cache: tuple | None = None         # (image id, embedding) of the last query
         self.text_note: dict | str = ""            # per-language quality note (see textsearch.quality_note)
         self.text_short: dict | str = ""
@@ -437,16 +442,27 @@ class SimiRadService:
         it; with no confident finding, the plain image search (third value empty)."""
         pred = self.predicted_findings(image)
         confident = pred[1] if pred else []
-        if not confident:
-            return self.run(image, k, datasets, None, findings, diversified, lang), None, []
+        if not confident:   # the evaluated fallback: plain visual similarity
+            return self.run(image, k, datasets, None, findings, diversified, lang, "appearance"), None, []
         query = Query(", ".join(confident), include=list(confident), mode="any")
         out, kres = self.run_keyword("", image, k, datasets, findings, "any", diversified, lang, parsed=query)
         return out, kres, confident
 
+    def ranks_by_findings(self, rank_by: str | None = None) -> bool:
+        return self.ranking is not None and (rank_by or self.rank_default) == "findings"
+
     def run(self, image: Image.Image, k: int = 5, datasets=None, labels=None, findings=None,
-            diversified: bool = True, lang: str = "en") -> Outcome:
-        """Encode, then (unless the guard is off) image-type check + search + similarity threshold."""
+            diversified: bool = True, lang: str = "en", rank_by: str | None = None) -> Outcome:
+        """Encode, then (unless the guard is off) image-type check + search + similarity threshold. Ranked by
+        finding similarity (projected RAD-DINO) when available and chosen, else by BiomedCLIP's visual similarity."""
         q = self.encode_query(image)
+        if self.ranks_by_findings(rank_by):
+            refusal = type_refusal(self.index, self.guard, q, lang) if self.guard is not None else None
+            if refusal is not None:      # no RAD-DINO pass for an image the archive does not cover
+                return refusal
+            return projected_search(self.index, self.guard, self.ranking, self.archive_embeddings(), q,
+                                    self.ranking.encode(image), int(k), datasets or None, labels or None,
+                                    findings or None, diversified, lang)
         if self.guard is not None:
             return guarded_search(self.index, self.guard, q, int(k), datasets or None, labels or None, findings or None,
                                   diversified, lang)
@@ -627,7 +643,7 @@ class ResultView:
 def search_view(service: SimiRadService, query: Image.Image | None, k: int, datasets=None, labels=None,
                 findings=None, diversified: bool = True, reports_first: bool = True, box=None, text: str | None = None,
                 weight: float = DEFAULT_WEIGHT, lang: str = "en", kw_mode: str = "all",
-                use_model: bool = False, match_findings: bool = False) -> ResultView:
+                use_model: bool = False, match_findings: bool = False, rank_by: str | None = None) -> ResultView:
     """Run one search: region search when `box` is given (and region features exist); keyword search when `text`
     is given (alone or with the image), or the model-based text search instead when `use_model` (and the text
     encoder exists); else image search. With `reports_first`, exams that have a report are listed before those
@@ -655,7 +671,10 @@ def search_view(service: SimiRadService, query: Image.Image | None, k: int, data
         extra = " " + tr("pf_fallback", lang)
     else:
         out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified,
-                          lang=lang)
+                          lang=lang, rank_by=rank_by)
+        if service.ranks_by_findings(rank_by):
+            mode = "findings"
+            extra = " " + tr("rank_note", lang)
     label = tr(f"score_{mode}", lang)
     if out.status != "ok":
         return ResultView(out.message, pd.DataFrame(columns=TABLE_COLUMNS), [], query, lang=lang)  # refusal / none
@@ -671,7 +690,7 @@ def search_view(service: SimiRadService, query: Image.Image | None, k: int, data
                + "  \n" + tr("labels_line", lang) + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
     if reordered:
         summary += "  \n" + tr("reordered", lang)
-    if mode == "image":
+    if mode in ("image", "findings"):
         summary += predicted_line(service, query, lang)
     if out.message or extra:
         summary += f"  \n_{(out.message + extra).strip()}_"
@@ -773,7 +792,8 @@ def view_outputs(service: SimiRadService, view: ResultView, heatmaps: bool = Fal
         return view.summary, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
     summary = view.summary
     if heatmaps and view.mode not in ("image", "keyword_image"):
-        summary += "  \n_" + tr("heat_not_region" if view.mode == "region" else "heat_not_text", lang) + "_"
+        why = {"region": "heat_not_region", "findings": "heat_not_findings"}.get(view.mode, "heat_not_text")
+        summary += "  \n_" + tr(why, lang) + "_"
         heatmaps = False
     elif heatmaps and 0 < service.heat_max < len(res):
         summary += "  \n_" + tr("heat_limited", lang, n=service.heat_max) + "_"
@@ -808,13 +828,17 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
     heat_info = {lang: tr("heat_note", lang) + (tr("heat_note_cpu", lang, n=service.heat_max, s=service.heat_seconds)
                                                 if service.heat_max > 0 else "") for lang in LANGS}
     model_info = {lang: _in_lang(service.text_note, lang) for lang in LANGS}
+    p10 = service.rank_p10 or (float("nan"), float("nan"))
+    rank_info = {lang: tr("rank_info", lang, old=p10[0], new=p10[1]) for lang in LANGS}
     keys = ["examples_label", "query_label", "search", "text_label", "text_placeholder", "text_info", "pf_match_label",
             "pf_match_info",
             "kw_mode_label", "kw_model_label", "region_accordion", "region_picker", "clear_region", "source_label",
             "finding_label", "topk_label", "diverse_label", "reports_first_label", "heat_label", "dicom_accordion",
             "dicom_label", "viewer_accordion", "table_accordion", "about_accordion"]
+    keys.append("rank_label")
     i18n = gr.I18n(**{lang: {**{k: STRINGS[k][lang] for k in keys}, "heat_info": heat_info[lang],
-                             "model_info": model_info[lang]} for lang in LANGS})
+                             "model_info": model_info[lang], "rank_info": rank_info[lang]} for lang in LANGS})
+    rank_choices = lambda lang: [(tr("rank_findings", lang), "findings"), (tr("rank_appearance", lang), "appearance")]  # noqa: E731
     kw_choices = lambda lang: [(tr("kw_all", lang), "all"), (tr("kw_any", lang), "any")]  # noqa: E731
     with gr.Blocks(title="SimiRad", analytics_enabled=False) as demo:
         lang_state = gr.State("en")
@@ -829,6 +853,8 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
                 image = gr.Image(type="pil", label=i18n("query_label"), height=280, sources=["upload", "clipboard"],
                                  alt_text=tr("query_alt", "en"), elem_id="sr-query")
                 btn = gr.Button(i18n("search"), variant="primary", size="lg", elem_id="sr-search")
+                rank_by = gr.Radio(rank_choices("en"), value=service.rank_default, label=i18n("rank_label"),
+                                   info=i18n("rank_info"), visible=service.ranking is not None, elem_id="sr-rank")
                 text_q = gr.Textbox(label=i18n("text_label"), lines=1, max_lines=3,
                                     placeholder=i18n("text_placeholder"), info=i18n("text_info"), elem_id="sr-text")
                 kw_mode = gr.Radio(kw_choices("en"), value="all", label=i18n("kw_mode_label"), visible=False,
@@ -878,7 +904,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
                 updates.append(gr.Gallery(value=[(p, caption(lab, lang)) for p, lab in examples]))
             updates += [gr.Dropdown(choices=service.source_choices(lang)),
                         gr.Dropdown(choices=service.finding_choices(default_datasets, lang)), tr("region_idle", lang),
-                        gr.Radio(choices=kw_choices(lang))]
+                        gr.Radio(choices=kw_choices(lang)), gr.Radio(choices=rank_choices(lang))]
             return updates
 
         def on_datasets(ds, lang):
@@ -924,7 +950,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
         def on_clear(img, lang):
             return picker_view(img, None), None, tr("region_idle", lang)
 
-        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, mode, model, match, lang):
+        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, mode, model, match, rank, lang):
             query = _read_query(img, dcm)
             text = (text or "").strip()
             if query is None and not text:
@@ -932,7 +958,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
             topk = int(min(20, max(1, topk or 5)))
             box = box_state.get("box") if (box_state and dcm is None) else None
             view = search_view(service, query, topk, ds, None, lb, div, first, box, text, DEFAULT_WEIGHT, lang,
-                               mode or "all", bool(model), bool(match))
+                               mode or "all", bool(model), bool(match), rank or None)
             text, html, items, tab = view_outputs(service, view, show_heat)
             shown = bool(html)
             return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown), view
@@ -944,13 +970,13 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list | None 
             return html, summary_md
 
         load_outputs = [lang_state] + ([example_strip] if examples else []) + [datasets, labels, region_status,
-                                                                                kw_mode]
+                                                                                kw_mode, rank_by]
         demo.load(on_load, inputs=None, outputs=load_outputs)
         if examples:
             example_strip.select(on_example, None, [image, dicom])
         datasets.change(on_datasets, inputs=[datasets, lang_state], outputs=labels)
         search_inputs = [image, dicom, datasets, labels, k, diverse, reports_first, heat, box_state, text_q, kw_mode,
-                         use_model, match_pf, lang_state]
+                         use_model, match_pf, rank_by, lang_state]
         search_outputs = [summary, cards, gallery, table, viewer, table_box, view_state]
         btn.click(on_search, inputs=search_inputs, outputs=search_outputs)
         text_q.submit(on_search, inputs=search_inputs, outputs=search_outputs)
@@ -1039,6 +1065,9 @@ def load_service(cfg: Config, model: str | None = None, index_type: str | None =
         service.text_note = {lang: quality_note(csv, False, lang) for lang in LANGS}
         service.text_short = {lang: quality_note(csv, True, lang) for lang in LANGS}
     attach_findings(cfg, service, model)
+    if model == "biomedclip" and (cfg["app"].get("ranking") or "findings") in RANKINGS:
+        service.ranking = load_ranking(cfg, index.meta)            # all five sources (local only)
+        service.rank_p10 = RANK_P10["local"]
     return service
 
 
@@ -1090,6 +1119,11 @@ def load_hosted_service(cfg: Config, bundle: str | os.PathLike) -> SimiRadServic
     service.text_note = {lang: quality_note(csv, False, lang) for lang in LANGS}
     service.text_short = {lang: quality_note(csv, True, lang) for lang in LANGS}
     attach_findings(cfg, service, directory=bundle / "findings")
+    proj = bundle / "findings" / "projection.npy"                  # public sources only (projected.py)
+    if proj.exists():
+        service.ranking = load_ranking(cfg, index.meta, public=True, archive=np.load(proj),
+                                       head_path=bundle / "findings" / "raddino_projection.pt")
+        service.rank_p10 = RANK_P10["public"]
     return service
 
 
