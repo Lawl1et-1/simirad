@@ -4,7 +4,8 @@ Captures, at a desktop (1400 px) and a laptop (1100 px) viewport:
   <tag>_main_<size>.png     the page as it opens
   <tag>_results_<size>.png  after searching with an example query (viewport and full page)
 
-usage:  python scripts/screenshots.py --url http://127.0.0.1:7860 --query path/to/query.png --out docs/screenshots --tag after
+usage:  python scripts/screenshots.py --serve --query path/to/query.png --out docs/screenshots --tag after
+        (--serve starts the app on --port for the capture and stops it afterwards; without it, --url must be running)
 Only use queries whose results may be published (no Montgomery / Shenzhen images: NLM terms).
 """
 
@@ -67,9 +68,24 @@ def main() -> None:
     ap.add_argument("--tag", default="after")
     ap.add_argument("--sources", nargs="*", default=None)
     ap.add_argument("--locale", default="fr-FR", help="browser locale (the UI must stay English in any locale)")
+    ap.add_argument("--serve", action="store_true", help="start the app for the capture, then stop it")
+    ap.add_argument("--port", type=int, default=7871)
     args = ap.parse_args()
-    for s in capture(args.url, Path(args.query), Path(args.out), args.tag, args.sources, args.locale):
-        print(s)
+    demo = None
+    if args.serve:
+        from simirad.app import launch, make_demo
+        from simirad.config import load_config
+
+        cfg = load_config()
+        demo = make_demo(cfg)
+        launch(demo, cfg, port=args.port, prevent_thread_lock=True, quiet=True)
+        args.url = f"http://127.0.0.1:{args.port}"
+    try:
+        for s in capture(args.url, Path(args.query), Path(args.out), args.tag, args.sources, args.locale):
+            print(s)
+    finally:
+        if demo is not None:
+            demo.close()
 
 
 if __name__ == "__main__":
