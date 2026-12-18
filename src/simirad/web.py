@@ -1158,8 +1158,11 @@ Code and documentation: https://github.com/Lawl1et-1/simirad.
 - **DermaMNIST** (MedMNIST v2, Yang et al., Scientific Data 2023; derived from HAM10000, Tschandl et al., Scientific
   Data 2018): one test image, `web/examples/unsupported_dermoscopy_example.png`, the demo's example of an image the
   guard refuses. [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), non-commercial use only.
-- **BiomedCLIP** (Microsoft, MIT licence): the ONNX models in `web/models/` are exports of
+- **BiomedCLIP** (Microsoft, MIT licence): `web/models/image_f16.onnx` and `text_f16.onnx` are exports of
   microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224 (weights stored as float16, arithmetic in float32).
+- **RAD-DINO** (Microsoft, MIT licence): `web/models/findings_f16.onnx` is microsoft/rad-dino followed by a small
+  projection head trained by SimiRad on IU X-Ray, NIH ChestX-ray14 and Kermany only (the "same findings" ranking);
+  `projection.f32.bin` is the archive in that space.
 
 The Montgomery and Shenzhen tuberculosis sets are **not** included: NLM asks not to share them outside a research
 group. Full citations, checksums and known biases: [DATA.md](https://github.com/Lawl1et-1/simirad/blob/main/DATA.md).
@@ -1168,7 +1171,9 @@ group. Full citations, checksums and known biases: [DATA.md](https://github.com/
 
 `manifest.json` (sizes, hashes, thresholds), `models/` (ONNX image and text towers, vocabulary), `embeddings.f32.bin`
 (archive embeddings, float32), `meta.json`, `reports/`, `thumbs/`, `squares/`, `regions*.bin`, `prompts.json`,
-`keywords.json` (the keyword search's evidence: labels, MeSH tags and report sentences per finding), `examples/`.
+`keywords.json` (the keyword search's evidence: labels, MeSH tags and report sentences per finding),
+`models/findings_f16.onnx` + `projection.f32.bin` (the "same findings" ranking: RAD-DINO + projection head, and the
+archive projected, float32), `examples/`.
 
 {guard_md}
 """

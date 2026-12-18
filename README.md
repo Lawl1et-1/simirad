@@ -49,8 +49,10 @@ archive. Sizes, licences, citations, verification, splits and known biases are i
 ## How it works
 
 ```
-image -> [guard: is it a chest X-ray?] -> BiomedCLIP image encoder (512-d, L2-normalized) -> FAISS cosine search
-      -> [per-archive similarity threshold] -> [one result per patient] -> cards: image + report + metadata
+image -> BiomedCLIP image encoder (512-d) -> [guard: is it a chest X-ray?] -> [per-archive similarity threshold]
+      -> rank: same findings (RAD-DINO 518 px -> projection head, 256-d cosine; default)
+             | same appearance (BiomedCLIP cosine, FAISS)
+      -> [one result per patient] -> cards: image + report + metadata
 optional: finding keywords (labels, MeSH tags and report sentences, negation-aware; alone or with the image)
           | region of the query (patch features)
           | similarity heatmaps on the query and each result (occlusion)
@@ -60,6 +62,7 @@ optional: finding keywords (labels, MeSH tags and report sentences, negation-awa
 | Part | Choice |
 |---|---|
 | Embeddings | [BiomedCLIP](https://huggingface.co/microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224) image tower (zero-shot, default) |
+| Ranking | "Same findings" (default): [RAD-DINO](https://huggingface.co/microsoft/rad-dino) + a projection head trained for findings on the archive splits (`src/simirad/projected.py`); "Same appearance": BiomedCLIP cosine |
 | Baselines | ImageNet ResNet50; BiomedCLIP with its last 2 blocks fine-tuned on NIH (`simirad-finetune`) |
 | Index | FAISS `IndexFlatIP` (exact) or `IndexHNSWFlat`; parquet metadata (institution, view, patient, findings, report) |
 | Guard | "Unsupported image type" (k-NN out-of-distribution check) and "No similar exam found" (per-archive similarity threshold), calibrated on validation splits |
@@ -114,7 +117,8 @@ optional: finding keywords (labels, MeSH tags and report sentences, negation-awa
 * **A chest X-ray encoder with a trained projection finds the same finding more often.** Projected RAD-DINO raises
   P@10 for the query's findings from 0.440 to 0.502 (+0.063 [+0.050, +0.076]), also on sources it never saw in
   pretraining; tuberculosis gains the most, and seven findings do not clearly improve. The app's opt-in "match the
-  predicted findings" gains +0.010 (mostly tuberculosis and pneumonia). The default is unchanged for now
+  predicted findings" gains +0.010 (mostly tuberculosis and pneumonia). Projected RAD-DINO is now the default
+  ranking ("same findings"), in the app and in the browser demo; "same appearance" (BiomedCLIP) is one click away
   ([details](#same-finding-as-my-x-ray-finding-based-retrieval)).
 * **BiomedCLIP degrades less across hospitals than ResNet50.** Its drop is smaller for Shenzhen -> Montgomery
   (0.037 vs 0.056),
@@ -447,7 +451,17 @@ lowers precision a little for atelectasis, emphysema, nodule, granuloma and hern
 Visual similarity finds X-rays that *look* alike, which is not the same as X-rays that show the *same finding*. This
 part asks whether models trained for findings retrieve better, and what the app can honestly show.
 
-**In the app.** With a classifier trained for the app's encoder (`simirad-findings`), an image search also shows the
+**The default ranking: same findings.** An image search ranks the archive by cosine in projected RAD-DINO's space
+(`src/simirad/projected.py`). BiomedCLIP still runs first: the image-type check refuses what the archive does not
+cover (RAD-DINO never runs on a refused image), and the per-archive similarity threshold is applied as it was
+calibrated, on the query's best visual match in each archive, so an archive with no exam that looks similar enough
+shows nothing, exactly as before. Within the archives that pass, exams are ranked by finding similarity, not hidden for
+looking less alike. "Rank similar exams by: Same appearance" brings back the visual BiomedCLIP ranking; the heatmaps,
+which explain BiomedCLIP's similarity, are offered with that ranking only. The local app uses the projection trained on
+all five sources; the public demo uses one trained on IU X-Ray, NIH and Kermany only
+([results/findings_public.md](results/findings_public.md)), so nothing learnt from the NLM TB sets is published.
+
+**The finding estimate.** With a classifier trained for the app's encoder (`simirad-findings`), an image search also shows the
 model's estimate of the query's findings, the three most probable with their probabilities (for example
 "**pneumonia** > 0.99 · opacity 0.16"), labelled *model estimate, not a diagnosis*. The confident ones are in bold.
 The option **Match the predicted findings** (off by default) feeds the confident findings to keyword search with the
@@ -485,11 +499,20 @@ finding, with 95% intervals that resample whole patients.
   pneumonia +0.04, effusion +0.01; for the other findings the BiomedCLIP classifier (test macro AUROC 0.75) is rarely
   confident, so the ranking is unchanged. It is confident on 727 of the 2,079 test queries, and on 562 of those every
   confident finding is right. The CheXpert DenseNet121's visual similarity is worse than BiomedCLIP's (-0.030 P@10).
-* **The default has not changed yet.** The rule for changing it was written down before the final run: the
-  recommended mode must gain at least 0.02 micro P@10 at the lower end of its 95% interval, with the image-type check
-  unchanged. Projected RAD-DINO passes. Switching means running RAD-DINO (a second, larger model) for every query,
-  with the BiomedCLIP guard kept in front of it, and it would make the browser demo differ from the Python app until
-  it is ported. That is left as a decision. RAD-DINO has as many parameters as BiomedCLIP's image encoder (86.6 M) but reads 518 px images: about 1.9 s per image on a 4-thread CPU and 159 ms on a GTX 1660 Ti, against 234 ms and 27 ms for BiomedCLIP. It exports to ONNX (347 MB in fp32, same embeddings: cosine 1.000000), so a browser port is possible but slow on WebAssembly (full table: [results/findings_costs.md](results/findings_costs.md)).
+* **The default switched, by a rule written before the final run.** The recommended mode had to gain at least 0.02
+  micro P@10 at the lower end of its 95% interval, with the image-type check unchanged. Projected RAD-DINO passes, and
+  so does the public-sources projection the demo ships (0.427 -> 0.475, +0.048 [+0.036, +0.061] on the 1,919 public
+  test queries). With the guard applied as deployed (image-type check, then the similarity threshold per archive),
+  the gain holds: +0.062 [+0.049, +0.075] in the local app and +0.047 [+0.036, +0.060] in the public archive
+  ([results/findings_deployed.md](results/findings_deployed.md)). Ranking by cosine instead of the raw dot product
+  of the projection (as the method was documented) changes none of the published numbers.
+* **It costs time.** RAD-DINO has as many parameters as BiomedCLIP's image encoder (86.6 M) but reads 518 px images:
+  about 1.9 s per image on a 4-thread CPU and 159 ms on a GTX 1660 Ti, against 234 ms and 27 ms for BiomedCLIP
+  ([results/findings_costs.md](results/findings_costs.md)). In the browser demo, RAD-DINO and the public head are one
+  ONNX model (174 MB, fp16 storage, float32 arithmetic; cosine 1.000000 to PyTorch and the same top 10 on 60
+  validation images, [results/web_findings.md](results/web_findings.md)), downloaded the first time an image is
+  searched. On our test laptop a new image takes about 6 s with WebGPU and 14 s with one WebAssembly thread (GitHub
+  Pages), against about 1 s for the appearance ranking; the page says so while it runs.
 
 Honesty notes: earlier versions of this evaluation were scored on the test queries before four changes (the blend
 and soft-match modes; a calibrated, unweighted classifier; "match" ranked exactly as the app does; the 0.5 confidence
@@ -765,6 +788,7 @@ src/simirad/
   region.py              region features, box-to-grid mapping, region search
   keyword.py             keyword search: evidence per finding from labels, MeSH tags and report sentences
   findings.py            finding classifier + projection heads, finding-based retrieval evaluation, app predictor
+  projected.py           the default "same findings" ranking (RAD-DINO + projection, guard applied per archive)
   textsearch.py          text tower, image + text fusion, validation evaluation (opt-in fallback)
   app.py                 Gradio UI (examples, result cards, filters, heatmaps, region and text search)
   i18n.py                every user-facing string in English and French

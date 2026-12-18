@@ -58,7 +58,9 @@ the heatmaps), with their metadata and reports, without local file paths; the da
   image the guard refuses (`web/examples/unsupported_dermoscopy_example.png`), with attribution in the dataset card and
   the demo's About text.
 - **Montgomery and Shenzhen are not published.** NLM asks not to share these sets outside a research group, so
-  they stay in the local app.
+  they stay in the local app. Nothing learnt from them is published either: the demo's "same findings" model
+  (`web/models/findings_f16.onnx`, RAD-DINO + a projection head) uses a head trained on IU X-Ray, NIH and Kermany
+  only; the head trained on all five sources stays local.
 - **IU X-Ray** is CC BY-NC-ND 4.0: the demo is non-commercial and shows the images and reports unmodified apart
   from format and size (CC 4.0 allows such technical changes). Heatmap overlays and region outlines are drawn in the
   visitor's browser, on request, and are not published as files.
