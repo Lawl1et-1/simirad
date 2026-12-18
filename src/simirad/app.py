@@ -67,9 +67,14 @@ EMBED_ORIGINS = ("https://lawl1et-1.github.io",)  # pages allowed to switch the 
 
 
 def both(key: str, **values) -> str:
-    """Static HTML in both languages; the page shows the one in <html data-lang> (see page_script)."""
-    return (f"<span class='l-en'>{tr(key, 'en', **values)}</span>"
-            f"<span class='l-fr' lang='fr'>{tr(key, 'fr', **values)}</span>")
+    """Static HTML in both languages; the page shows the one in <html data-lang> (see page_script). Markdown bold
+    (**x**) in a string is rendered, since this HTML is not parsed as markdown."""
+    import re
+
+    def html(lang: str) -> str:
+        return re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", tr(key, lang, **values))
+
+    return f"<span class='l-en'>{html('en')}</span><span class='l-fr' lang='fr'>{html('fr')}</span>"
 
 
 def dataset_name(ds: str, lang: str = "en") -> str:
