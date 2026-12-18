@@ -79,8 +79,8 @@ STRINGS: dict[str, dict[str, str]] = {
               "modèle (occlusion). Elles expliquent le modèle, pas le patient : une zone mise en évidence n'est pas "
               "une anomalie."},
     "heat_note_cpu": {
-        "en": " On this free CPU demo they are computed for the top {n} results only and take about {s} s.",
-        "fr": " Sur cette démo gratuite sans GPU, elles sont calculées pour les {n} premiers résultats seulement et "
+        "en": " On this free CPU demo they are computed for the first {n} cards only and take about {s} s.",
+        "fr": " Sur cette démo gratuite sans GPU, elles sont calculées pour les {n} premières fiches seulement et "
               "prennent environ {s} s."},
     "dicom_accordion": {"en": "Use a DICOM file instead (anonymized on read)",
                         "fr": "Utiliser plutôt un fichier DICOM (anonymisé à la lecture)"},
@@ -113,8 +113,8 @@ STRINGS: dict[str, dict[str, str]] = {
     "heat_not_text": {"en": "Heatmaps explain image-to-image similarity; they are not shown for text searches.",
                       "fr": "Les cartes expliquent la similarité entre images ; elles ne sont pas affichées pour les "
                             "recherches texte."},
-    "heat_limited": {"en": "Heatmaps are shown for the top {n} results.",
-                     "fr": "Les cartes sont affichées pour les {n} premiers résultats."},
+    "heat_limited": {"en": "Heatmaps are shown on the first {n} cards.",
+                     "fr": "Les cartes de similarité sont affichées sur les {n} premières fiches."},
     "text_unused": {"en": "The text query is not used in region search.",
                     "fr": "La requête texte n'est pas utilisée en recherche par région."},
     # ---------------------------------------------------------------- score names

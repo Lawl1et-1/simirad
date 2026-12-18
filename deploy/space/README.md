@@ -23,7 +23,7 @@ Do not upload identifiable patient data.
 - Code, evaluation and data card: https://github.com/Lawl1et-1/simirad
 - Project page: https://lawl1et-1.github.io/simirad/
 - Interface language: add `?lang=fr` for French; `?__theme=dark` or `?__theme=light` for the theme.
-- This free CPU Space computes similarity heatmaps for the top 3 results only (about 30 s).
+- This free CPU Space computes similarity heatmaps for the first 3 result cards only (about 30 s).
 
 Images: IU X-Ray (Indiana University, Open-i / NLM, CC BY-NC-ND 4.0), NIH ChestX-ray14 (NIH Clinical Center),
 Kermany et al. (CC BY 4.0). The Montgomery and Shenzhen TB sets are not included: their terms do not allow

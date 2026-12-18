@@ -846,7 +846,9 @@ def hosted_examples(bundle: str | os.PathLike) -> list:
 def make_hosted_demo(cfg: Config, bundle: str | os.PathLike) -> gr.Blocks:
     set_seed(cfg.seed)
     service = load_hosted_service(cfg, bundle)
-    return build_ui(service, cfg["app"]["top_k"], hosted_examples(bundle), cfg["app"].get("default_datasets"))
+    demo = build_ui(service, cfg["app"]["top_k"], hosted_examples(bundle), cfg["app"].get("default_datasets"))
+    demo.sr_allowed_paths = [str(Path(bundle) / "examples")]   # Gradio serves files only from allowed folders
+    return demo
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -878,6 +880,7 @@ def launch(demo: gr.Blocks, cfg: Config, port: int | None = None, share: bool = 
     origins = tuple(cfg["app"].get("embed_origins") or EMBED_ORIGINS)
     return demo.launch(server_name=cfg["app"]["server_name"], server_port=port or cfg["app"]["server_port"],
                        share=share, css=CSS, i18n=getattr(demo, "sr_i18n", None), ssr_mode=False,
+                       allowed_paths=getattr(demo, "sr_allowed_paths", None),
                        app_kwargs={"middleware": [Middleware(PageSetup, origins=origins)]}, **kwargs)
 
 
