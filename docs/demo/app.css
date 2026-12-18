@@ -27,8 +27,8 @@ h2 { margin: 0; }
 
 /* top bar */
 .bar { position: sticky; top: 0; z-index: 20; background: var(--bg); border-bottom: 1px solid var(--line); }
-.bar-in { max-width: 1480px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; gap: 20px;
-          min-height: 56px; flex-wrap: wrap; }
+.bar-in { max-width: var(--page-max); margin: 0 auto; padding: 0 var(--page-pad); display: flex; align-items: center;
+          gap: 20px; min-height: 56px; flex-wrap: wrap; }
 .brand { font-weight: 700; font-size: 1.1rem; color: var(--text); text-decoration: none; }
 .nav { display: flex; gap: 18px; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; font-size: .95rem; }
 .nav a { color: var(--muted); text-decoration: none; }
@@ -45,17 +45,25 @@ h2 { margin: 0; }
 html[data-theme="dark"] .icon-sun, html[data-theme="light"] .icon-moon { display: none; }
 html[data-embed="1"] .bar { display: none; }
 
-/* layout */
-.app { max-width: 1480px; margin: 0 auto; padding: 16px; }
+/* layout: the page uses the screen's width (up to --page-max) with margins that grow gently with it */
+:root { --page-max: 1880px; --page-pad: clamp(16px, 1.6vw, 32px); }
+.app { max-width: var(--page-max); margin: 0 auto; padding: 16px var(--page-pad); }
 .intro { margin: 4px 0 16px; }
 .tagline { margin: .2rem 0 .5rem; color: var(--muted); }
 .privacy { margin: 0 0 .5rem; padding: 8px 12px; border-left: 4px solid var(--accent); background: var(--surface);
-           border-radius: 0 8px 8px 0; max-width: 60em; }
+           border-radius: 0 8px 8px 0; }
+/* embedded in the project page: the page already has the title, the bar, the side margins and the disclaimer,
+   and the frame takes the demo's full height (see the page script), so nothing is boxed in or scrolls twice */
+html[data-embed="1"] .intro h1, html[data-embed="1"] .tagline { display: none; }
+html[data-embed="1"] .app { max-width: none; padding: 4px 0 16px; }
+html[data-embed="1"] body { padding-bottom: 0; }
+html[data-embed="1"] .disclaimer { position: static; }
 .status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 1.6em; color: var(--muted);
           font-size: .92rem; }
 .status progress { width: min(320px, 60vw); }
 progress { accent-color: var(--accent); height: 10px; }
-.cols { display: grid; grid-template-columns: minmax(340px, 4fr) minmax(0, 6fr); gap: 24px; align-items: start; }
+.cols { display: grid; grid-template-columns: clamp(380px, 36vw, 700px) minmax(0, 1fr); gap: clamp(20px, 2vw, 36px);
+        align-items: start; }
 .col-query { display: flex; flex-direction: column; gap: 14px; }
 .block { margin: 0; }
 .label, .acc > summary { font-weight: 600; font-size: .95rem; margin: 0 0 6px; display: block; }
@@ -71,11 +79,13 @@ progress { accent-color: var(--accent); height: 10px; }
 .example[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 
 /* query image */
-.drop { position: relative; border: 2px dashed var(--line); border-radius: 10px; min-height: 220px; display: grid;
-        place-items: center; background: var(--surface); padding: 10px; }
+.drop { position: relative; border: 2px dashed var(--line); border-radius: 10px; min-height: clamp(180px, 14vw, 280px);
+        display: grid; place-items: center; background: var(--surface); padding: 10px; }
 .drop.dragover { border-color: var(--accent); }
 .drop-empty { text-align: center; color: var(--muted); padding: 24px 12px; }
-.drop img { max-width: 100%; max-height: 300px; display: block; border-radius: 6px; background: #000; }
+.drop img { max-width: 100%; max-height: clamp(240px, min(22vw, 40vh), 460px); display: block; border-radius: 6px;
+            background: #000; }
+html[data-embed="1"] .drop img { max-height: clamp(240px, 22vw, 460px); }  /* the frame's height follows its content */
 .remove { position: absolute; top: 6px; right: 6px; width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--line);
           background: var(--bg); color: var(--text); font-size: 1.3rem; line-height: 1; cursor: pointer; }
 .linklike { font: inherit; color: var(--link); background: none; border: 0; padding: 0; text-decoration: underline;
@@ -125,8 +135,8 @@ fieldset label input { margin-top: .3em; }
 .heat-progress { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 0 0 12px; font-size: .9rem; color: var(--muted); }
 .card { display: flex; gap: 16px; align-items: flex-start; padding: 12px; margin: 0 0 12px; border: 1px solid var(--line);
         border-radius: 10px; background: var(--surface); }
-.media { flex: none; width: 240px; max-width: 38%; display: flex; flex-direction: column; gap: 6px; }
-.media.heat { width: 400px; max-width: 52%; }
+.media { flex: none; width: clamp(240px, 15vw, 288px); max-width: 38%; display: flex; flex-direction: column; gap: 6px; }
+.media.heat { width: clamp(400px, 26vw, 500px); max-width: 52%; }
 .media .shot { position: relative; line-height: 0; }
 .media img, .media canvas { width: 100%; height: auto; border-radius: 6px; background: #000; display: block; }
 .media .boxmark { position: absolute; border: 3px solid var(--box); box-shadow: 0 0 0 1px #000; border-radius: 2px; pointer-events: none; }

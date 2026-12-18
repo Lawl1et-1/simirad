@@ -857,4 +857,11 @@ function renderAbout() {                                  // app.SimiRadService.
   $("#sr-about-body").innerHTML = html;
 }
 
+// Embedded in the project page: report the content's height so the frame grows with it (no scrollbar of its own).
+if (document.documentElement.dataset.embed === "1" && window.parent !== window) {
+  const report = () => window.parent.postMessage(
+    { type: "simirad:height", height: Math.ceil(document.body.getBoundingClientRect().height) }, location.origin);
+  new ResizeObserver(report).observe(document.body);
+}
+
 start();

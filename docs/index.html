@@ -35,11 +35,11 @@
   a { color: var(--link); text-underline-offset: 2px; }
   :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
   .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
-  .wide { max-width: 1480px; margin: 0 auto; padding: 0 16px; }
+  .wide { max-width: 1880px; margin: 0 auto; padding: 0 clamp(16px, 1.6vw, 32px); }
 
   /* top bar */
   .bar { position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--line); }
-  .bar .wrap { max-width: 1480px; display: flex; align-items: center; gap: 20px; min-height: 56px; flex-wrap: wrap; }
+  .bar .wrap { max-width: 1880px; padding: 0 clamp(16px, 1.6vw, 32px); display: flex; align-items: center; gap: 20px; min-height: 56px; flex-wrap: wrap; }
   .brand { font-weight: 700; font-size: 1.1rem; color: var(--text); text-decoration: none; }
   .nav { display: flex; gap: 18px; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; font-size: .95rem; }
   .nav a { color: var(--muted); text-decoration: none; }
@@ -67,8 +67,9 @@
   .note { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 12px 16px;
           font-size: .95rem; max-width: 56em; }
   .demo-head p { color: var(--muted); max-width: 52em; }
-  .demo-frame { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); }
-  .demo-frame iframe { display: block; width: 100%; height: min(980px, 86vh); min-height: 640px; border: 0; }
+  .demo-frame { margin-top: 4px; }
+  /* the demo reports its height and the frame takes it (page script): it reads as part of the page */
+  .demo-frame iframe { display: block; width: 100%; height: 90vh; border: 0; }
   .demo-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 18px; font-size: .9rem;
                color: var(--muted); margin: 10px 0 0; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
@@ -101,7 +102,7 @@
   @media (max-width: 720px) {
     h1 { font-size: 1.9rem; }
     .nav { order: 3; width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 6px; }
-    .demo-frame iframe { height: 80vh; min-height: 560px; }
+    .nav li { flex: none; }
   }
   @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 </style>
@@ -154,7 +155,7 @@
 </div>
 
 <section id="demo" aria-labelledby="demo-title">
-  <div class="wrap">
+  <div class="wide">
     <div class="demo-head">
       <h2 id="demo-title"><span class="en">Try it</span><span class="fr" lang="fr">Essayez-le</span></h2>
       <p class="en">The full app, running entirely in your browser on the 14,579 public images from three institutions.
@@ -377,6 +378,12 @@ simirad-app            # http://127.0.0.1:7860  (add ?lang=fr for French)</code>
       root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; save("simirad-theme", root.dataset.theme);
       tell({ type: "simirad:theme", theme: root.dataset.theme });
       sync();
+    });
+    window.addEventListener("message", function (e) {     // the demo's height, so it never scrolls inside the frame
+      var d = e.data || {};
+      if (e.origin === location.origin && e.source === frame.contentWindow && d.type === "simirad:height" && d.height > 0) {
+        frame.style.height = d.height + "px";
+      }
     });
     frame.src = "demo/?embed=1&lang=" + root.dataset.lang + "&theme=" + root.dataset.theme;
     sync();
