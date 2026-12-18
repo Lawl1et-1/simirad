@@ -21,7 +21,7 @@ SIZES = {"desktop": (1400, 900), "laptop": (1100, 760)}
 
 
 def capture(url: str, query: Path, out: Path, tag: str, sources: list[str] | None = None,
-            locale: str = "fr-FR") -> list[Path]:
+            locale: str = "fr-FR", heatmaps: bool = False) -> list[Path]:
     from playwright.sync_api import sync_playwright
 
     out.mkdir(parents=True, exist_ok=True)
@@ -30,7 +30,8 @@ def capture(url: str, query: Path, out: Path, tag: str, sources: list[str] | Non
         browser = p.chromium.launch(channel="chrome")
         for size, (w, h) in SIZES.items():
             page = browser.new_page(viewport={"width": w, "height": h}, locale=locale)
-            page.goto(url, wait_until="networkidle")
+            page.goto(url, wait_until="load")  # not "networkidle": Gradio keeps a session heartbeat open
+            page.get_by_role("button", name="Find similar exams").first.wait_for(timeout=60000)
             page.wait_for_timeout(1500)
             shots.append(out / f"{tag}_main_{size}.png")
             page.screenshot(path=str(shots[-1]))
@@ -43,11 +44,13 @@ def capture(url: str, query: Path, out: Path, tag: str, sources: list[str] | Non
                     box.fill(s)
                     page.keyboard.press("Enter")
                 page.keyboard.press("Escape")
+            if heatmaps:
+                page.get_by_label("Show similarity heatmaps").check()
             page.get_by_role("button", name="Find similar exams").first.click()
             t0 = time.time()
             while time.time() - t0 < 60:
-                if page.locator("img[alt*='retrieved exam'], img[alt*='Retrieved exam']").count() or \
-                        page.get_by_text("No similar exam found").count() or page.get_by_text("Unsupported image").count():
+                if page.locator(".sr-card").count() or page.get_by_text("No similar exam found.").count() or \
+                        page.get_by_text("Unsupported image type.").count():
                     break
                 page.wait_for_timeout(500)
             page.wait_for_timeout(1500)
@@ -69,6 +72,7 @@ def main() -> None:
     ap.add_argument("--sources", nargs="*", default=None)
     ap.add_argument("--locale", default="fr-FR", help="browser locale (the UI must stay English in any locale)")
     ap.add_argument("--serve", action="store_true", help="start the app for the capture, then stop it")
+    ap.add_argument("--heatmaps", action="store_true", help="tick 'Show similarity heatmaps' before searching")
     ap.add_argument("--port", type=int, default=7871)
     args = ap.parse_args()
     demo = None
@@ -81,7 +85,8 @@ def main() -> None:
         launch(demo, cfg, port=args.port, prevent_thread_lock=True, quiet=True)
         args.url = f"http://127.0.0.1:{args.port}"
     try:
-        for s in capture(args.url, Path(args.query), Path(args.out), args.tag, args.sources, args.locale):
+        for s in capture(args.url, Path(args.query), Path(args.out), args.tag, args.sources, args.locale,
+                         args.heatmaps):
             print(s)
     finally:
         if demo is not None:
