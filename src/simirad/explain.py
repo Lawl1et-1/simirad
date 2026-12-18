@@ -145,13 +145,14 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None)
     ap.add_argument("--per-source", type=int, default=40)
+    ap.add_argument("--grid", type=int, default=7, help="occlusion grid; the CPU-only online demo uses 5")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     set_seed(cfg.seed)
     model = cfg["app"]["model"]
     enc = get_encoder(model, cfg)
     idx = SimiIndex.load(index_dir(cfg, model, cfg["app"].get("index_type", cfg["index"]["type"])))
-    explainer = SimilarityExplainer(enc)
+    explainer = SimilarityExplainer(enc, grid=args.grid)
     rng = np.random.default_rng(cfg.seed + 1)
     selection_rng = np.random.default_rng(0)  # replays the method-selection draw (20 per source) to exclude it
     rows, everything = [], []
@@ -176,7 +177,7 @@ def main(argv: list[str] | None = None) -> None:
         print(rows[-1])
     rows.append({"source": "ALL", **deletion_check(explainer, everything, seed=cfg.seed + 1)})
     r = rows[-1]
-    lines = ["## Heatmap sanity check (deletion test, validation queries)", "",
+    lines = [f"## Heatmap sanity check (deletion test, validation queries, {args.grid} x {args.grid} occlusion grid)", "",
              "Each validation query is paired with its most similar archive image. Hiding the "
              f"{r['masked_cells']} hottest of {r['check_grid'] ** 2} query cells (by the pair's heatmap) should lower "
              "the similarity more than hiding as many random cells.", "",
@@ -187,7 +188,7 @@ def main(argv: list[str] | None = None) -> None:
     lines += ["", "Method chosen beforehand on other validation images (96 pairs; share of pairs where the "
               "heatmap's drop is larger): " + ", ".join(f"{k} {v:.0%}" for k, v in SELECTION.items()) + ". Sources "
               "whose validation images were all in that selection sample are not in this table."]
-    out = cfg.path("results_dir") / "explain_check.md"
+    out = cfg.path("results_dir") / ("explain_check.md" if args.grid == 7 else f"explain_check_grid{args.grid}.md")
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(out.read_text(encoding="utf-8"))
 
