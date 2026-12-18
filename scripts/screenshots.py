@@ -28,7 +28,7 @@ def _search(page, query: Path | None, text: str | None, region, heatmaps: bool, 
         page.locator("input[type=file]").first.set_input_files(str(query))
         page.wait_for_timeout(1500)
     if region is not None:
-        page.get_by_text("Search a region only (optional)").click()
+        page.locator("#sr-region").first.click(position={"x": 30, "y": 15})
         img = page.locator("#sr-picker img").first
         img.wait_for(timeout=30000)
         page.wait_for_timeout(2500)
@@ -44,22 +44,23 @@ def _search(page, query: Path | None, text: str | None, region, heatmaps: bool, 
             page.keyboard.press("Enter")
         page.keyboard.press("Escape")
     if heatmaps:
-        page.get_by_label("Show similarity heatmaps").check()
+        page.locator("#sr-heat input[type=checkbox]").first.check()
     if text:
-        page.get_by_label("Text query (optional): alone, or with the image").fill(text)
+        page.locator("#sr-text textarea").first.fill(text)
         page.wait_for_timeout(500)
-    page.get_by_role("button", name="Find similar exams").first.click()
+    page.locator("#sr-search").first.click()
     t0 = time.time()
     while time.time() - t0 < 90:
-        if page.locator(".sr-card").count() or page.get_by_text("No similar exam found.").count() or \
-                page.get_by_text("Unsupported image type.").count():
+        if page.locator(".sr-card").count() or page.locator("text=/No similar exam found|Aucun examen similaire|"
+                                                            "Unsupported image type|Type d'image non pris/").count():
             break
         page.wait_for_timeout(500)
     page.wait_for_timeout(1500)
 
 
 def capture(url: str, query: Path | None, out: Path, tag: str, sources: list[str] | None = None,
-            locale: str = "fr-FR", heatmaps: bool = False, text: str | None = None, region=None) -> list[Path]:
+            locale: str = "fr-FR", heatmaps: bool = False, text: str | None = None, region=None,
+            params: str = "") -> list[Path]:
     from playwright.sync_api import sync_playwright
 
     out.mkdir(parents=True, exist_ok=True)
@@ -68,8 +69,9 @@ def capture(url: str, query: Path | None, out: Path, tag: str, sources: list[str
         browser = p.chromium.launch(channel="chrome")
         for size, (w, h) in SIZES.items():
             page = browser.new_page(viewport={"width": w, "height": h}, locale=locale)
-            page.goto(url, wait_until="load")  # not "networkidle": Gradio keeps a session heartbeat open
-            page.get_by_role("button", name="Find similar exams").first.wait_for(timeout=60000)
+            page.goto(url + (f"/?{params}" if params else ""), wait_until="load")  # not "networkidle": Gradio
+            # keeps a session heartbeat open
+            page.locator("#sr-search").first.wait_for(timeout=60000)
             page.wait_for_timeout(1500)
             shots.append(out / f"{tag}_main_{size}.png")
             page.screenshot(path=str(shots[-1]))
@@ -102,6 +104,7 @@ def main() -> None:
     ap.add_argument("--serve", action="store_true", help="start the app for the capture, then stop it")
     ap.add_argument("--heatmaps", action="store_true", help="tick 'Show similarity heatmaps' before searching")
     ap.add_argument("--port", type=int, default=7871)
+    ap.add_argument("--params", default="", help="URL query, e.g. 'lang=fr&__theme=dark'")
     args = ap.parse_args()
     if args.query is None and not args.text:
         ap.error("give --query, --text or both")
@@ -116,7 +119,7 @@ def main() -> None:
         args.url = f"http://127.0.0.1:{args.port}"
     try:
         for s in capture(args.url, Path(args.query) if args.query else None, Path(args.out), args.tag, args.sources,
-                         args.locale, args.heatmaps, args.text, args.region):
+                         args.locale, args.heatmaps, args.text, args.region, args.params):
             print(s)
     finally:
         if demo is not None:
