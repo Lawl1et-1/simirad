@@ -22,7 +22,7 @@
 <script type="module" src="app.js"></script>
 </head>
 <body>
-<a class="skip" href="#sr-main" data-t="web_title"></a>
+<a class="skip" href="#sr-main" data-t="web_skip"></a>
 <header class="bar">
   <div class="bar-in">
     <a class="brand" href="../" data-t-title="web_back">SimiRad</a>
@@ -87,7 +87,7 @@
       <div class="block">
         <label class="label" for="sr-text" data-t="text_label"></label>
         <input type="text" id="sr-text" autocomplete="off" spellcheck="false" aria-describedby="sr-text-info">
-        <div class="chips" id="sr-chips" aria-label="quick picks"></div>
+        <div class="chips" id="sr-chips" role="group" data-t-aria="web_quick_aria"></div>
         <p class="info" id="sr-text-info"></p>
         <div class="weight" id="sr-weight-row" hidden>
           <label for="sr-weight" data-t="text_weight"></label>

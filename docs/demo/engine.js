@@ -485,7 +485,8 @@ export class Models {
   }
 
   async loadImage(buf, backend) {
-    await this.call({ op: "load", name: "image", buf, backend }, [buf]);
+    // failGpu: set by ?debug=1&failgpu=1 to test the fallback to WebAssembly (webtest.py)
+    await this.call({ op: "load", name: "image", buf, backend, fail: Boolean(this.failGpu && backend === "webgpu") }, [buf]);
     this.backend = backend;
   }
 

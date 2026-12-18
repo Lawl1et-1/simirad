@@ -5,7 +5,7 @@
 // conversions: 16-bit RGB(A) and grey+alpha keep the high byte, 16-bit greyscale is clipped at 255, 1/2/4-bit grey is
 // scaled to 0..255, palettes are expanded, alpha is dropped (never composited), and colour profiles and gamma are
 // ignored. Other formats (JPEG, WebP, BMP, GIF) go through the browser's own decoder without colour management;
-// scripts/web_parity.py measures how close that is to Pillow.
+// `python -m simirad.webtest parity` measures how close that is to Pillow (results/web_preprocess.md).
 
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const CHANNELS = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };

@@ -428,14 +428,16 @@ def guard_check(cfg, models: Path, bundle: Path, variant: str = "f16", delta: fl
 WEB_STRINGS = {
     "web_privacy": {
         "en": "**Your images never leave your browser.** The model runs on this device: nothing you upload or type is "
-              "sent anywhere. Only the public archive is downloaded.",
+              "sent anywhere. The only downloads are the public archive, the models and the ONNX Runtime library "
+              "(from the jsDelivr CDN).",
         "fr": "**Vos images ne quittent jamais votre navigateur.** Le modèle tourne sur cet appareil : rien de ce que "
-              "vous déposez ou tapez n'est envoyé. Seule l'archive publique est téléchargée."},
+              "vous déposez ou tapez n'est envoyé. Les seuls téléchargements sont l'archive publique, les modèles et "
+              "la bibliothèque ONNX Runtime (depuis le CDN jsDelivr)."},
     "web_first_visit": {
-        "en": "The first visit downloads about {mb} MB (the image model and the archive index); your browser keeps "
-              "them for the next visits.",
-        "fr": "La première visite télécharge environ {mb} Mo (le modèle d'image et l'index de l'archive) ; votre "
-              "navigateur les garde pour les visites suivantes."},
+        "en": "The first visit downloads about {mb} MB (the image model and the archive index), plus 15 to 30 MB for "
+              "ONNX Runtime; your browser keeps them for the next visits.",
+        "fr": "La première visite télécharge environ {mb} Mo (le modèle d'image et l'index de l'archive), plus 15 à "
+              "30 Mo pour ONNX Runtime ; votre navigateur les garde pour les visites suivantes."},
     "web_progress": {"en": "Downloading {what}: {done} of {total} MB", "fr": "Téléchargement de {what} : {done} sur {total} Mo"},
     "web_what_model": {"en": "the image model", "fr": "le modèle d'image"},
     "web_what_index": {"en": "the archive index", "fr": "l'index de l'archive"},
@@ -446,9 +448,11 @@ WEB_STRINGS = {
                   "fr": "Prêt : tout tourne dans votre navigateur ({backend})."},
     "web_backend_webgpu": {"en": "WebGPU, on the graphics card", "fr": "WebGPU, sur la carte graphique"},
     "web_backend_wasm": {"en": "WebAssembly, on the processor", "fr": "WebAssembly, sur le processeur"},
-    "web_gpu_fallback": {
-        "en": "The graphics card's results differed from the reference, so the demo uses the processor instead.",
-        "fr": "Les résultats de la carte graphique différaient de la référence : la démo utilise donc le processeur."},
+    "web_ready_fallback": {
+        "en": "Ready: everything runs in your browser ({backend}). WebGPU did not work correctly on this device (an "
+              "error, or a result that differed from the reference), so the demo uses the processor instead.",
+        "fr": "Prêt : tout tourne dans votre navigateur ({backend}). WebGPU n'a pas fonctionné correctement sur cet "
+              "appareil (une erreur, ou un résultat différent de la référence) : la démo utilise donc le processeur."},
     "web_load_error": {"en": "**The demo could not load:** {e}. Check your connection, then reload the page.",
                        "fr": "**La démo n'a pas pu se charger :** {e}. Vérifiez votre connexion, puis rechargez la page."},
     "web_decode_error": {"en": "This file could not be read as an image ({e}). Use a PNG or JPEG file.",
@@ -494,14 +498,23 @@ WEB_STRINGS = {
               "et les licences."},
     "web_about_guard": {
         "en": "In the browser the thresholds were recalibrated on the browser model's embeddings of the same "
-              "validation images (each lowered by {delta}); they give the Python app's decision on every one of the "
-              "{n} validation, test and unsupported-type images checked.",
+              "validation images (each lowered by {delta}); they give the Python app's decision on {same} of the {n} "
+              "validation, test and unsupported-type images checked.",
         "fr": "Dans le navigateur, les seuils ont été recalibrés sur les plongements du modèle du navigateur pour les "
               "mêmes images de validation (chacun abaissé de {delta}) ; ils donnent la décision de l'application "
-              "Python pour chacune des {n} images de validation, de test et de types non pris en charge vérifiées."},
+              "Python pour {same} des {n} images de validation, de test et de types non pris en charge vérifiées."},
+    "web_about_guard_diff": {
+        "en": "The images that differ have a score exactly on a threshold, where the Python app's own answer depends "
+              "on float32 rounding.",
+        "fr": "Les images qui diffèrent ont un score exactement sur un seuil, où la réponse de l'application Python "
+              "elle-même dépend de l'arrondi en float32."},
     "web_lang": {"en": "Language", "fr": "Langue"},
     "web_light": {"en": "Light mode", "fr": "Mode clair"},
     "web_dark": {"en": "Dark mode", "fr": "Mode sombre"},
+    "web_to_light": {"en": "Switch to light mode", "fr": "Passer en mode clair"},
+    "web_to_dark": {"en": "Switch to dark mode", "fr": "Passer en mode sombre"},
+    "web_skip": {"en": "Skip to the demo", "fr": "Aller à la démo"},
+    "web_quick_aria": {"en": "Quick picks", "fr": "Choix rapides"},
     "web_back": {"en": "Project page", "fr": "Page du projet"},
     "web_nav": {"en": "Site", "fr": "Site"},
     "web_nav_demo": {"en": "Demo", "fr": "Démo"},
@@ -901,6 +914,9 @@ Code and documentation: https://github.com/Lawl1et-1/simirad.
   CVPR 2017, and acknowledge the NIH Clinical Center.
 - **Kermany et al.** (Guangzhou Women and Children's Medical Center, Mendeley Data):
   [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Kermany et al., Cell 2018.
+- **DermaMNIST** (MedMNIST v2, Yang et al., Scientific Data 2023; derived from HAM10000, Tschandl et al., Scientific
+  Data 2018): one test image, `web/examples/unsupported_dermoscopy_example.png`, the demo's example of an image the
+  guard refuses. [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/), non-commercial use only.
 - **BiomedCLIP** (Microsoft, MIT licence): the ONNX models in `web/models/` are exports of
   microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224 (weights stored as float16, arithmetic in float32).
 

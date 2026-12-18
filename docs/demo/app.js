@@ -31,9 +31,15 @@ function tr(key, vals = {}, l = lang()) {
     if (m === "}}") return "}";
     let v = vals[name];
     if (v === undefined) return m;
-    if (digits !== undefined) v = Number(v).toFixed(Number(digits));
+    if (digits !== undefined) v = dec(v, Number(digits), l);
     return typeof v === "object" && v && v.html !== undefined ? v.html : esc(v);
   });
+}
+
+// a number with `digits` decimals; French uses a decimal comma (i18n.dec)
+function dec(x, digits, l = lang()) {
+  const s = Number(x).toFixed(digits);
+  return l === "fr" ? s.replace(".", ",") : s;
 }
 
 const raw = (html) => ({ html });                         // a value that is already HTML
@@ -47,8 +53,10 @@ function md(s) {
 }
 
 const T = (key, vals) => md(tr(key, vals));
-const num = (n) => (lang() === "fr" ? n.toLocaleString("en-US").replace(/,/g, " ") : n.toLocaleString("en-US"));
+// 14,579 in English, 14 579 in French (narrow no-break space, as i18n.count)
+const num = (n) => (lang() === "fr" ? n.toLocaleString("en-US").replace(/,/g, "\u202f") : n.toLocaleString("en-US"));
 const mb = (bytes) => (bytes / 1e6).toFixed(0);
+const pct = (x, digits = 1) => dec(100 * x, digits) + (lang() === "fr" ? "\u00a0%" : "%");
 
 function datasetName(ds) {
   if (lang() === "fr" && ds in UI.dataset_names_fr) return UI.dataset_names_fr[ds];
@@ -82,7 +90,10 @@ function applyStatic() {
   document.querySelectorAll("[data-t-aria]").forEach((el) => el.setAttribute("aria-label", tr(el.dataset.tAria)));
   document.querySelectorAll("[data-t-title]").forEach((el) => el.setAttribute("title", tr(el.dataset.tTitle)));
   $("#sr-text").placeholder = tr("text_placeholder");
-  $("#theme-label").textContent = tr(document.documentElement.dataset.theme === "dark" ? "web_light" : "web_dark");
+  const dark = document.documentElement.dataset.theme === "dark";
+  $("#theme-label").textContent = tr(dark ? "web_light" : "web_dark");
+  // the button keeps a name when the phone layout hides its visible label
+  $("#theme-toggle").setAttribute("aria-label", tr(dark ? "web_to_light" : "web_to_dark"));
   document.querySelectorAll("[data-set-lang]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.setLang === lang())));
   document.title = lang() === "fr" ? "Démo SimiRad : examens radiologiques thoraciques similaires, dans votre navigateur"
     : "SimiRad demo: similar chest X-ray exams, found in your browser";
@@ -159,15 +170,23 @@ async function start() {
     renderPrivacy();
     renderExamples(); renderFilters(); renderAbout(); renderChips(); renderTextInfo(); renderRegionStatus();
     S.models = new E.Models();
+    S.models.failGpu = params.get("debug") === "1" && params.get("failgpu") === "1";
     const gpu = await S.models.init(params.get("backend") !== "wasm");
     const url = archive.url(m.image_model);
     const buf = await E.cachedBytes(url, progressFor("web_what_model", m.files[m.image_model].bytes));
     setStatus("web_starting");
-    await S.models.loadImage(buf, gpu ? "webgpu" : "wasm");
-    await selfTest(url);
+    try {
+      await S.models.loadImage(buf, gpu ? "webgpu" : "wasm");
+      await selfTest(url);
+    } catch (err) {
+      if (!gpu) throw err;
+      console.warn("WebGPU failed:", err, "- falling back to WebAssembly");
+      await useWasm(url);
+      await selfTest(url);
+    }
     S.ready = true;
     S.backend = S.models.backend;
-    setStatus("web_ready", { backend: S.backend === "webgpu" ? "web_backend_webgpu" : "web_backend_wasm" });
+    readyStatus();
     renderHeatInfo();
     $("#sr-search").disabled = false;
     E.ensureTokenizer(archive).catch(() => {});
@@ -201,12 +220,28 @@ async function selfTest(modelUrl) {
   let cos = await run();
   if (cos < 0.99999 && S.models.backend === "webgpu") {
     console.warn("WebGPU self-test cosine", cos, "- falling back to WebAssembly");
-    await S.models.loadImage(await E.cachedBytes(modelUrl), "wasm");
-    S.gpuFallback = true;
+    await useWasm(modelUrl);
     cos = await run();
   }
   if (cos < 0.9999) console.warn("self-test cosine", cos);
   await run();                                           // warm timing
+}
+
+// Reload the image model (and the text model, if loaded) on WebAssembly after WebGPU failed or disagreed. The
+// model bytes come from Cache Storage (downloaded again only when the browser keeps no cache).
+async function useWasm(modelUrl) {
+  await S.models.loadImage(await E.cachedBytes(modelUrl), "wasm");
+  if (S.models.textLoaded) {
+    const m = S.archive.manifest;
+    await S.models.loadText(await E.cachedBytes(S.archive.url(m.text_model)));
+  }
+  S.gpuFallback = true;
+  S.backend = "wasm";
+}
+
+function readyStatus() {
+  setStatus(S.gpuFallback ? "web_ready_fallback" : "web_ready",
+    { backend: S.backend === "webgpu" ? "web_backend_webgpu" : "web_backend_wasm" });
 }
 
 // ------------------------------------------------------------------------------------------------------ controls
@@ -245,7 +280,7 @@ function wireControls() {
   $("#sr-search").addEventListener("click", () => search());
   $("#sr-text").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); search(); } });
   $("#sr-text").addEventListener("input", () => { $("#sr-weight-row").hidden = !$("#sr-text").value.trim(); });
-  $("#sr-weight").addEventListener("input", () => { $("#sr-weight-out").textContent = Number($("#sr-weight").value).toFixed(1); });
+  $("#sr-weight").addEventListener("input", () => { $("#sr-weight-out").textContent = dec($("#sr-weight").value, 1); });
   $("#sr-clear-region").addEventListener("click", () => { S.box = null; drawPicker(); renderRegionStatus(); });
   const picker = $("#sr-picker");
   picker.addEventListener("click", (e) => {
@@ -255,7 +290,6 @@ function wireControls() {
   picker.addEventListener("keydown", pickerKeys);
   $("#sr-heat").addEventListener("change", () => { if (S.view) renderView(); });
   $("#sr-heat-cancel").addEventListener("click", () => { S.heatRun++; $("#sr-heat-progress").hidden = true; });
-  $("#sr-diverse").addEventListener("change", () => {});
 }
 
 // ------------------------------------------------------------------------------------------------------ examples
@@ -419,7 +453,7 @@ function renderRegionStatus() {
     const r = S.archive.manifest.regions, a = r.agreement || {};
     if (a.top1 !== undefined) {
       el.innerHTML += " " + T("web_region_compressed", {
-        d: r.dims, storage: r.storage, n: a.searches, top1: `${(100 * a.top1).toFixed(1)}%`, full: `${(100 * a.list).toFixed(1)}%`,
+        d: r.dims, storage: r.storage, n: a.searches, top1: pct(a.top1), full: pct(a.list),
       });
     }
   }
@@ -497,7 +531,7 @@ async function textEmbedding(text) {
         const buf = await E.cachedBytes(S.archive.url(m.text_model), progressFor("web_what_text", m.files[m.text_model].bytes));
         setStatus("web_starting");
         await S.models.loadText(buf);
-        setStatus("web_ready", { backend: S.backend === "webgpu" ? "web_backend_webgpu" : "web_backend_wasm" });
+        readyStatus();
       })();
       S.textLoading.catch(() => { S.textLoading = null; });
     }
@@ -515,7 +549,7 @@ async function ensureRegions() {
     const r = S.archive.manifest.regions, total = S.archive.manifest.files[r.file].bytes;
     S.regionLoading = E.loadRegions(S.archive, (_, loaded, cached) => {
       if (!cached) setStatus("web_progress", { what: "web_what_regions", done: mb(loaded), total: mb(total) }, loaded / total);
-    }).then(() => setStatus("web_ready", { backend: S.backend === "webgpu" ? "web_backend_webgpu" : "web_backend_wasm" }));
+    }).then(readyStatus);
     S.regionLoading.catch(() => { S.regionLoading = null; });
   }
   await S.regionLoading;
@@ -526,7 +560,16 @@ async function ensureRegions() {
 async function queryEmbedding() {
   const q = S.query;
   if (!q.embedding) {
-    const r = await S.models.embedPixels(new Float32Array(q.pixels), 1, true);
+    let r;
+    try {
+      r = await S.models.embedPixels(new Float32Array(q.pixels), 1, true);
+    } catch (err) {                                      // WebGPU can fail later too (e.g. the device was lost)
+      if (S.backend !== "webgpu") throw err;
+      console.warn("WebGPU failed:", err, "- falling back to WebAssembly");
+      await useWasm(S.archive.url(S.archive.manifest.image_model));
+      readyStatus();
+      r = await S.models.embedPixels(new Float32Array(q.pixels), 1, true);
+    }
     q.embedding = r.embedding;
     q.cells = r.cells;
   }
@@ -649,7 +692,7 @@ const REPORT_FIELDS = [["indication", "sec_indication"], ["comparison", "sec_com
 
 function cardHtml(r, i, v) {                             // app.render_cards
   const a = S.archive, id = r.id, get = (c) => a.get(id, c);
-  const head = `#${r.rank} &middot; ${esc(tr(`score_${v.mode}`))} ${r.score.toFixed(3)} &middot; ${esc(datasetName(get("dataset")))}`;
+  const head = `#${r.rank} &middot; ${esc(tr(`score_${v.mode}`))} ${dec(r.score, 3)} &middot; ${esc(datasetName(get("dataset")))}`;
   const metaBits = [get("institution") + (get("country") ? `, ${get("country")}` : ""), viewName(id),
     `${get("sex")} ${get("age")}`.trim(), get("study_id") ? tr("study", { id: get("study_id") }) : ""].filter((b) => b);
   const rep = r.report || {};
@@ -712,7 +755,7 @@ function placeBoxes() {                                   // region search: outl
 function renderGallery(v) {
   $("#sr-viewer").hidden = false;
   $("#sr-gallery").innerHTML = v.results.map((r) => `<figure><img src="${esc(S.archive.thumbUrl(r.id))}" alt="${esc(altText(r))}" crossorigin="anonymous" loading="lazy">`
-    + `<figcaption>#${r.rank} ${r.score.toFixed(3)} · ${esc(S.archive.get(r.id, "label"))}</figcaption></figure>`).join("");
+    + `<figcaption>#${r.rank} ${dec(r.score, 3)} · ${esc(S.archive.get(r.id, "label"))}</figcaption></figure>`).join("");
 }
 
 function renderTable(v) {
@@ -845,12 +888,14 @@ function renderAbout() {                                  // app.SimiRadService.
     .map((d) => `<tr><td>${esc(datasetName(d))}</td><td>${esc(m.datasets[d].institution)}</td><td>${num(m.datasets[d].n)}</td></tr>`).join("");
   const head = tr("about_table").split("|").map((c) => c.trim()).filter((c) => c);
   const sims = Object.entries(g.sim_thresholds).sort(([x], [y]) => (x < y ? -1 : 1))
-    .map(([d, t]) => `${datasetName(d)} ${t.toFixed(3)}`).join(", ");
-  const checked = Object.values(g.agreement || {}).reduce((s, x) => s + Number(String(x).split("/")[1] || 0), 0);
+    .map(([d, t]) => `${datasetName(d)} ${dec(t, 3)}`).join(", ");
+  const parts = Object.values(g.agreement || {}).map((x) => String(x).split("/").map(Number));
+  const checked = parts.reduce((s, [, n]) => s + (n || 0), 0), same = parts.reduce((s, [k]) => s + (k || 0), 0);
   let html = `<p>${T("about_archive", { n: num(a.n), s: ds.length, r: num(m.n_reports || 0) })}</p>`
     + `<table><thead><tr>${head.map((c) => `<th scope="col">${esc(c)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table>`
     + `<p>${T("about_guard", { types: supportedTypes(), thr: g.type_threshold, k: g.k, sims, alpha: g.alpha })}`
-    + (checked ? " " + T("web_about_guard", { delta: g.delta, n: num(checked) }) : "") + "</p>"
+    + (checked ? " " + T("web_about_guard", { delta: dec(g.delta, 5), same: num(same), n: num(checked) })
+      + (same < checked ? " " + T("web_about_guard_diff") : "") : "") + "</p>"
     + `<p>${T("web_about_model", { v: E.ORT_VERSION, dim: m.dim, n: num(a.n) })}</p>`
     + `<p>${T("about_hosted")}</p>`;
   if (m.agreement_note) html += `<p>${md(esc(m.agreement_note[lang()] || m.agreement_note.en))}</p>`;

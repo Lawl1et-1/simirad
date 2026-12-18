@@ -16,12 +16,19 @@ self.onmessage = async (e) => {
       if (e.data.preferGpu && self.navigator && navigator.gpu) {
         try { gpu = !!(await navigator.gpu.requestAdapter()); } catch { gpu = false; }
       }
-      ort = await import(e.data.cdn + (gpu ? "ort.webgpu.min.mjs" : "ort.wasm.min.mjs"));
+      try {
+        ort = await import(e.data.cdn + (gpu ? "ort.webgpu.min.mjs" : "ort.wasm.min.mjs"));
+      } catch (err) {                                    // the WebGPU build failed to load: use the plain one
+        if (!gpu) throw err;
+        gpu = false;
+        ort = await import(e.data.cdn + "ort.wasm.min.mjs");
+      }
       ort.env.wasm.wasmPaths = e.data.cdn;
       ort.env.wasm.numThreads = e.data.threads;
       ort.env.logLevel = "error";                        // no warnings about shape ops placed on the CPU
       reply(id, { gpu });
     } else if (op === "load") {
+      if (e.data.fail) throw new Error("simulated WebGPU failure (debug)");
       if (sessions[e.data.name]) await sessions[e.data.name].release();
       sessions[e.data.name] = await ort.InferenceSession.create(e.data.buf, { executionProviders: [e.data.backend], logSeverityLevel: 3 });
       reply(id, {});
