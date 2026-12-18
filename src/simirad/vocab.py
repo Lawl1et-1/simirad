@@ -60,24 +60,28 @@ ACUTE = {"pneumonia", "tuberculosis", "effusion", "pneumothorax", "edema", "cons
 PRE_NEG = (r"\bno\b|\bnot\b|\bwithout\b|\bnegative for\b|\bfree of\b|\bclear of\b|\babsence of\b|\babsent\b|"
            r"\bdenies\b|\bnor\b|\brule[sd]? out\b|\bruled out\b|\bresolution of\b|\bresolved\b")
 # uncertainty phrases that contain a negation word: "cannot exclude pneumonia" is possible pneumonia
-UNCERTAIN_NEG = (r"\bcan ?not (?:be )?(?:exclude\w*|ruled? out)|\bcould not (?:be )?(?:exclude\w*|ruled? out)|"
-                 r"\bnot (?:be )?(?:entirely |completely |totally )?(?:excluded|ruled out)\b|"
-                 r"\bdifficult to (?:exclude|rule out)\b")
+UNCERTAIN_NEG = (r"\bcan ?not (?:be )?(?:\w+ly )?(?:exclude\w*|ruled? out)|\bcould not (?:be )?(?:\w+ly )?(?:exclude\w*|"
+                 r"ruled? out)|\bnot (?:be )?(?:\w+ly )?(?:excluded|ruled out)\b|\bdifficult to (?:\w+ly )?(?:exclude|rule out)\b")
 # uncertainty that outweighs an earlier negation in the clause ("no pneumothorax, possible small effusion"); weaker
-# words such as "suggest" do not ("no opacity to suggest pneumonia" is a negation)
+# words such as "suggest" do not ("no opacity to suggest pneumonia" is a negation). "suspicious" hedges only what it
+# is suspicious for: "no suspicious nodule" is a negation, "opacity suspicious for pneumonia" a possible pneumonia
 UNCERTAIN_STRONG = (r"\bpossib\w*|\bprobabl\w*|\bmay\b|\bmight\b|\bcould\b|\blikely\b|\blkly\b|\bquestion\w*|\bequivocal\b|"
-                    r"\bborderline\b|\bversus\b|\bvs\b|\bdifferential\b|\bsuspect\w*|\bsuspicious\b|"
+                    r"\bborderline\b|\bversus\b|\bvs\b|\bdifferential\b|\bsuspect\w*|\bsuspicious (?:for|of)\b|"
                     r"\bconcern\w* for\b|\bworrisome for\b|\bindeterminate\b|\bpresum\w*")
 UNCERTAIN = UNCERTAIN_STRONG + r"|\bsuggest\w*|\bfavor\w*|\bconsider\w*"
 HISTORICAL = r"\bhistory of\b|\bh/o\b|\bsequelae? of\b"
 HISTORICAL_NEAR = r"\b(?:prior|previous|previously|old|remote|healed|treated)\b(?:\W+\w+){0,2}\W*$"
+# "scarring and/or atelectasis": the reader cannot tell which (only close to the mention)
+ANDOR_NEAR = r"\band/or\b(?:\W+\w+){0,3}\W*$"
 # post-mention cues (on the part of the clause after the mention, up to the next scope end)
 POST_NEG = (r"^\W*(?:\w+\W+){0,3}?(?:is|are|was|were|has|have)?\s*(?:not (?:seen|identified|present|demonstrated|"
             r"visualized|appreciated)|absent|resolved|has resolved|cleared|removed|unlikely|ruled out)\b")
-# ("pneumonia is likely", "effusion or pneumothorax is possible", "pneumonia likely", "A versus B"; a gap of words
-# only through a linking verb, so "effusion, some infiltrate likely" keeps the effusion positive)
-POST_UNCERTAIN = (r"^\W*(?:(?:\w+\W+){0,2}?(?:is|are|was|were|appears?|seems?) (?:also )?)?(?:possible|possibly|"
-                  r"suspected|questioned|questionable|likely|probable|favou?red|considered|versus|vs)\b")
+# ("pneumonia is likely", "effusion or pneumothorax is possible", "pneumonia likely", "A versus B", "A and/or B"; a
+# gap of words only through a linking verb, so "effusion, some infiltrate likely" keeps the effusion positive; not
+# after a comma, where the cue hedges what follows: "large effusion, possibly from pleuritis" is an effusion)
+POST_UNCERTAIN = (r"^\s*(?:(?:\w+\W+){0,2}?(?:is|are|was|were|appears?|seems?) (?:also )?)?(?:possible|possibly|"
+                  r"suspected|questioned|questionable|likely|probable|favou?red|considered|versus|vs|and/or)(?!\w)|"
+                  r"^\W*(?:versus|vs)\b")
 SCOPE_END = r"\bbut\b|\bhowever\b|\balthough\b|\bexcept\b|\baside from\b|\bapart from\b|\bwhich\b|\bwith\b"
 # pseudo-negations: contain a cue but do not negate the finding ("no change in the opacity" = opacity present)
 PSEUDO_NEG = (r"\bno (?:significant |interval |significant interval )?(?:change|increase|decrease|progression)\b|"
@@ -97,6 +101,7 @@ def _rx(pattern: str) -> re.Pattern:
 _MENTION = {f: _rx(rf"\b(?:{p})\b") for f, p in PATTERNS.items()}
 _PRE_NEG, _UNC_NEG, _UNC_STRONG, _UNC = _rx(PRE_NEG), _rx(UNCERTAIN_NEG), _rx(UNCERTAIN_STRONG), _rx(UNCERTAIN)
 _HIST, _HIST_NEAR, _POST_NEG, _POST_UNC = _rx(HISTORICAL), _rx(HISTORICAL_NEAR), _rx(POST_NEG), _rx(POST_UNCERTAIN)
+_ANDOR = _rx(ANDOR_NEAR)
 _SCOPE_END, _PSEUDO, _PSEUDO_HIST = _rx(SCOPE_END), _rx(PSEUDO_NEG), _rx(PSEUDO_HIST)
 _SPLIT = re.compile(r"[.;:\n]|\b\d+\.\s")
 
@@ -162,7 +167,8 @@ def mention_status(clause: str, start: int, end: int, finding: str | None = None
         return "uncertain"
     if _POST_NEG.search(after):
         return "negative"
-    if _UNC.search(scope) or _POST_UNC.search(after):
+    if _UNC.search(scope) or _ANDOR.search(scope) or _POST_UNC.search(after) or \
+            _UNC_STRONG.search(clause[start:end]):            # "heart size borderline enlarged"
         return "uncertain"
     if finding in ACUTE:
         hist_scope = _blank(_PSEUDO_HIST, scope)
