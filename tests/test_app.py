@@ -117,3 +117,108 @@ def test_english_ui_middleware_pins_browser_language():
     assert html.startswith(b"<html><head>" + LOCALE_PIN) and n == len(html)   # pinned before any other script
     other, n = get("/config")
     assert other == b'{"a": "<head>"}' and n == len(other)                  # non-HTML responses untouched
+
+
+def test_region_mode_ranks_by_the_boxed_region(tmp_path, monkeypatch):
+    from conftest import make_toy_images
+
+    import simirad.app as app
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.index import SimiIndex
+    from simirad.region import GRID, RegionIndex
+
+    enc = ToyEncoder(size=16)
+    images, labels = make_toy_images(n_per_class=10, size=32, seed=0)
+    paths = [str(tmp_path / f"{i}.png") for i in range(len(images))]
+    for im, path in zip(images, paths):
+        Image.fromarray(im).save(path)
+    meta = pd.DataFrame({"item_id": [f"t{i}" for i in range(len(images))], "dataset": "iu_xray", "label": labels,
+                         "report": "", "source": "", "image_path": paths, "store": "", "store_row": 0})
+    idx = SimiIndex(enc.dim, model="toy")
+    idx.add(enc.encode(images), meta)
+    service = app.SimiRadService(load_config(), idx, enc, guard=None)
+    service.image_size = 32
+    cells = np.random.default_rng(0).normal(size=(len(idx), GRID * GRID, 8)).astype(np.float32)
+    service.regions = RegionIndex(cells)
+    target = 17
+    monkeypatch.setattr(app, "cell_features", lambda encoder, imgs, grid=GRID: cells[[target]])
+    query = Image.fromarray(images[3])
+    view = app.search_view(service, query, 3, ["iu_xray"], box=(0, 0, 16, 16), diversified=False)
+    assert view.mode == "region" and view.score_label == "region similarity"
+    assert int(view.results.iloc[0]["index_id"]) == target and np.isclose(view.results.iloc[0]["score"], 1.0)
+    assert "Region search" in view.summary and "not calibrated" in view.summary
+    summary, cards, _, _ = app.view_outputs(service, view, heatmaps=True)   # heatmaps: whole-image only
+    assert "region similarity 1.000" in cards and "matched region is outlined" in summary
+    whole = app.search_view(service, query, 3, ["iu_xray"])                 # no box: image search
+    assert whole.mode == "image" and int(whole.results.iloc[0]["index_id"]) == 3
+
+
+def test_text_and_combined_modes(tmp_path):
+    from conftest import make_toy_images
+
+    import simirad.app as app
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.index import SimiIndex
+
+    enc = ToyEncoder(size=16)
+    images, labels = make_toy_images(n_per_class=10, size=32, seed=0)
+    paths = [str(tmp_path / f"{i}.png") for i in range(len(images))]
+    for im, path in zip(images, paths):
+        Image.fromarray(im).save(path)
+    meta = pd.DataFrame({"item_id": [f"t{i}" for i in range(len(images))], "dataset": "iu_xray", "label": labels,
+                         "report": "", "source": "", "image_path": paths, "store": "", "store_row": 0})
+    idx = SimiIndex(enc.dim, model="toy")
+    emb = enc.encode(images)
+    idx.add(emb, meta)
+    service = app.SimiRadService(load_config(), idx, enc, guard=None)
+    service.image_size = 32
+
+    class FakeText:
+        def encode(self, texts):
+            return emb[[25]]                       # the text "means" archive image 25 (a blob)
+
+    service.text_encoder, service.text_note, service.text_short = FakeText(), "Experimental, weak.", "Weak."
+    view = app.search_view(service, None, 3, text="a blob", diversified=False)
+    assert view.mode == "text" and view.score_label == "text match"
+    assert int(view.results.iloc[0]["index_id"]) == 25 and "not calibrated" in view.summary
+    assert "Weak." in view.summary and "\u201ca blob\u201d" in view.summary
+    stripes = Image.fromarray(images[2])           # a vertical-stripes image + the blob text
+    image_only = app.search_view(service, stripes, 5, diversified=False)
+    both = app.search_view(service, stripes, 5, text="a blob", weight=0.7, diversified=False)
+    assert both.mode == "combined" and both.score_label == "combined score"
+    assert (both.results["label"] == "blob").sum() > (image_only.results["label"] == "blob").sum()
+    service.text_encoder = None                    # no text tower (e.g. ResNet50): text is ignored
+    assert app.search_view(service, stripes, 3, text="a blob").mode == "image"
+
+
+def test_ui_wiring_examples_load_the_query_and_the_picker_takes_clicks(tmp_path):
+    """Regression: the example strip and the region picker each have their own select handler."""
+    import simirad.app as app
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.index import SimiIndex
+    from simirad.region import GRID, RegionIndex
+
+    from conftest import make_toy_images
+
+    enc = ToyEncoder(size=8)
+    idx = SimiIndex(enc.dim, model="toy")
+    imgs = make_toy_images(n_per_class=1, size=16, seed=0)[0]
+    idx.add(enc.encode(imgs), pd.DataFrame({"item_id": ["a", "b", "c"], "dataset": "iu_xray", "label": "x",
+                                            "finding_labels": "no finding", "institution": "", "store": "",
+                                            "store_row": 0}))
+    service = app.SimiRadService(load_config(), idx, enc, guard=None)
+    service.regions = RegionIndex(np.zeros((3, GRID * GRID, 4), np.float32))
+    ex = tmp_path / "ex.png"
+    Image.fromarray(imgs[0]).save(ex)
+    demo = app.build_ui(service, 5, [(str(ex), "Example")])
+    comps = {c["id"]: c for c in demo.config["components"]}
+    by_elem = {c["props"].get("elem_id"): i for i, c in comps.items() if c.get("props", {}).get("elem_id")}
+    query_id = next(i for i, c in comps.items() if c["props"].get("label") == "Query image (PNG or JPG)")
+    selects = {d["targets"][0][0]: d for d in demo.config["dependencies"] if d["targets"][0][1] == "select"}
+    assert query_id in selects[by_elem["sr-examples"]]["outputs"]        # picking an example loads the query
+    assert by_elem["sr-picker"] in selects[by_elem["sr-picker"]]["outputs"]   # corner clicks redraw the picker
+    picker_selects = [d for d in demo.config["dependencies"] if tuple(d["targets"][0]) == (by_elem["sr-picker"], "select")]
+    assert len(picker_selects) == 1                                           # no second handler on the picker

@@ -28,8 +28,14 @@ from .data import StoreDataset, letterbox, load_image_file, store_paths
 from .embed import Encoder, get_encoder
 from .explain import NOTE as HEATMAP_NOTE
 from .explain import SimilarityExplainer, overlay
-from .guard import GUARD_FILE, Guard, Outcome, guarded_search
+from .guard import (GUARD_FILE, Guard, Outcome, diversify, guarded_search, knn_type_scores, left_out_message,
+                    type_refusal)
 from .index import SimiIndex, index_dir
+from .region import NOTE as REGION_NOTE
+from .region import RegionIndex, box_to_cells, cell_features, cells_to_box, draw_box
+from .region import supports as region_supported
+from .textsearch import DEFAULT_WEIGHT, LazyTextEncoder, fuse, quality_note
+from .textsearch import NOTE as TEXT_NOTE
 
 DISCLAIMER = (
     "**Research prototype, not a medical device.** SimiRad retrieves visually similar archived exams to assist a "
@@ -47,6 +53,7 @@ REPORT_FIELDS = (("indication", "Indication"), ("comparison", "Comparison"), ("f
 TABLE_COLUMNS = ["rank", "score", "dataset", "institution", "view", "finding_labels", "label", "patient_id",
                  "study_id", "item_id"]
 DISPLAY_SIZE = 512  # longest side of result images
+REGION_IDLE = "No region selected: the whole image is searched."
 EMPTY_STATE = ("Upload a chest X-ray or pick an example, then press <strong>Find similar exams</strong>. The most similar "
                "archived exams appear here, each next to its report when the source has one.")
 LOCALE_PIN = (b"<script>(function(){try{var g=function(v){return{get:function(){return v},configurable:true}};"
@@ -114,7 +121,8 @@ CSS = """
 #sr-examples .caption-label { position: static !important; transform: none !important; max-width: none !important;
   white-space: normal !important; overflow: visible !important; text-overflow: clip !important; margin: 0 !important;
   padding: 4px 2px !important; font-size: .74rem; line-height: 1.25; text-align: center; background: none !important;
-  border: none !important; box-shadow: none !important; color: var(--body-text-color) !important; }
+  border: none !important; box-shadow: none !important; color: var(--body-text-color) !important;
+  opacity: 1 !important; }                 /* Gradio fades the selected caption to 50%: keep it readable */
 .sr-empty { color: var(--sr-muted); padding: 14px 2px; max-width: 46em; }
 .sr-card { display: flex; gap: 16px; align-items: flex-start; padding: 12px; margin: 0 0 12px;
   border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg); background: var(--background-fill-primary); }
@@ -160,14 +168,15 @@ def _alt(r) -> str:
     return ", ".join(bits)
 
 
-def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: list | None = None) -> str:
+def render_cards(results: pd.DataFrame, images: list[Image.Image], overlays: list | None = None,
+                 score_label: str = "similarity") -> str:
     """One card per retrieved exam: image on the left; on the right the report first (when the source has one),
     then source, view, demographics and labels. All text is HTML-escaped: reports are data, never markup.
     `overlays`: optional (result_heatmap_image, query_heatmap_image) per card."""
     cards = []
     for i, ((_, r), img) in enumerate(zip(results.iterrows(), images)):
         ds = _text(r, "dataset")
-        head = (f"#{int(r['rank'])} &middot; similarity {float(r['score']):.3f} &middot; "
+        head = (f"#{int(r['rank'])} &middot; {score_label} {float(r['score']):.3f} &middot; "
                 f"{escape(DATASET_NAMES.get(ds, ds))}")
         meta_bits = [b for b in (_text(r, "institution") + (f", {_text(r, 'country')}" if _text(r, "country") else ""),
                                  f"{_text(r, 'view')} view" if _text(r, "view") not in ("", "unknown") else "",
@@ -213,6 +222,11 @@ class SimiRadService:
         self.image_size = cfg["embedding"]["image_size"]
         self._stores: dict[str, np.ndarray] = {}
         self.explainer = SimilarityExplainer(encoder)
+        self.regions: RegionIndex | None = None   # set by load_service when region features exist
+        self.text_encoder = None                   # set by load_service for BiomedCLIP (shared text/image space)
+        self.text_note = ""
+        self.text_short = ""
+        self._archive_emb = None
         meta = index.meta
         self.datasets = sorted(meta["dataset"].unique())
         self.label_counts = meta.groupby(["dataset", "label"]).size().rename("n").reset_index()
@@ -291,6 +305,79 @@ class SimiRadService:
                            "**No similar exam found.** No archived exam matches these filters.")
         return Outcome("ok", res, float("nan"), float(res["score"].max()), 0, "")
 
+    def run_region(self, image: Image.Image, box, k: int = 5, datasets=None, findings=None,
+                   diversified: bool = True) -> tuple[Outcome, dict]:
+        """Region search (see region.py). Returns the outcome and, per result index_id, the matched cells."""
+        q = self.encode_query(image)
+        if self.guard is not None:
+            refusal = type_refusal(self.index, self.guard, q)
+            if refusal is not None:
+                return refusal, {}
+        ts = float(knn_type_scores(self.index, q, self.guard.k)[0]) if self.guard is not None else float("nan")
+        cells = box_to_cells(box, image.width, image.height, self.image_size, self.regions.grid)
+        q_cells = cell_features(self.encoder, [letterbox(image, self.image_size)], self.regions.grid)[0]
+        mask = self.index.filter_mask(None, datasets or None, findings or None)
+        cand = None if mask is None else np.flatnonzero(mask)
+        if cand is not None and not len(cand):
+            return Outcome("no_match", self.index.meta.iloc[0:0], ts, None, 0,
+                           "**No similar exam found.** No archived exam matches these filters."), {}
+        scores, moves = self.regions.scores(q_cells, cells, cand)
+        n = min(len(scores), max(5 * k, 50) if diversified else k)
+        order = np.argsort(-scores, kind="stable")[:n]
+        ids = order if cand is None else cand[order]
+        res = self.index.results(ids, scores[order])
+        plain = res.head(k)
+        res = diversify(res, self.index, k) if diversified else plain
+        left_out = len(set(plain.index) - set(res.index))
+        res = res.reset_index(drop=True)
+        res["rank"] = np.arange(1, len(res) + 1)
+        r0, r1, c0, c1 = cells
+        windows = {int(i): (r0 + dr, r1 + dr, c0 + dc, c1 + dc) for i, (dr, dc) in zip(ids, moves[order])}
+        msg = REGION_NOTE
+        if left_out:
+            continued = bool(len(set(res["index_id"]) - set(plain["index_id"])))
+            msg += " " + left_out_message(left_out, len(plain), continued)
+        return Outcome("ok", res, ts, float(res["score"].max()), 0, msg, left_out), windows
+
+    def archive_embeddings(self) -> np.ndarray:
+        if self._archive_emb is None:
+            self._archive_emb = self.index.index.reconstruct_n(0, len(self.index))
+        return self._archive_emb
+
+    def run_text(self, text: str, image: Image.Image | None = None, weight: float = DEFAULT_WEIGHT, k: int = 5,
+                 datasets=None, findings=None, diversified: bool = True) -> Outcome:
+        """Text-only search, or image + text (z-scored sum, see textsearch.py). Scores are not calibrated."""
+        emb, ts = self.archive_embeddings(), float("nan")
+        mask = self.index.filter_mask(None, datasets or None, findings or None)
+        cand = np.arange(len(emb)) if mask is None else np.flatnonzero(mask)
+        if not len(cand):
+            return Outcome("no_match", self.index.meta.iloc[0:0], ts, None, 0,
+                           "**No similar exam found.** No archived exam matches these filters.")
+        text_scores = emb[cand] @ self.text_encoder.encode([text])[0]
+        if image is None:
+            scores = text_scores
+        else:
+            q = self.encode_query(image)
+            if self.guard is not None:
+                refusal = type_refusal(self.index, self.guard, q)
+                if refusal is not None:
+                    return refusal
+                ts = float(knn_type_scores(self.index, q, self.guard.k)[0])
+            scores = fuse(emb[cand] @ q, text_scores, float(weight))
+        n = min(len(cand), max(5 * k, 50) if diversified else k)
+        order = np.argsort(-scores, kind="stable")[:n]
+        res = self.index.results(cand[order], scores[order])
+        plain = res.head(k)
+        res = diversify(res, self.index, k) if diversified else plain
+        left_out = len(set(plain.index) - set(res.index))
+        res = res.reset_index(drop=True)
+        res["rank"] = np.arange(1, len(res) + 1)
+        msg = TEXT_NOTE
+        if left_out:
+            continued = bool(len(set(res["index_id"]) - set(plain["index_id"])))
+            msg += " " + left_out_message(left_out, len(plain), continued)
+        return Outcome("ok", res, ts, float(res["score"].max()), 0, msg, left_out)
+
     def search(self, image: Image.Image, k: int = 5, datasets=None, labels=None) -> pd.DataFrame:
         return self.run(image, k, datasets, labels).results
 
@@ -347,26 +434,48 @@ class ResultView:
     images: list
     query: Image.Image | None
     overlays: list | None = None
+    mode: str = "image"                 # "image" | "region"
+    score_label: str = "similarity"
 
 
-def search_view(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None,
-                diversified: bool = True, reports_first: bool = True) -> ResultView:
-    """Run one search. With `reports_first`, exams that have a report are listed before those without one;
-    each keeps its similarity rank (#n)."""
-    out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified)
+def search_view(service: SimiRadService, query: Image.Image | None, k: int, datasets=None, labels=None,
+                findings=None, diversified: bool = True, reports_first: bool = True, box=None, text: str | None = None,
+                weight: float = DEFAULT_WEIGHT) -> ResultView:
+    """Run one search: region search when `box` is given (and region features exist), text or image + text when
+    `text` is given (and the text encoder exists), else image search. With `reports_first`, exams that have a
+    report are listed before those without one; each keeps its similarity rank (#n)."""
+    windows, mode, label, extra = {}, "image", "similarity", ""
+    text = (text or "").strip() if service.text_encoder is not None else ""
+    if query is not None and box is not None and service.regions is not None:
+        out, windows = service.run_region(query, box, k, datasets, findings, diversified)
+        mode, label = "region", "region similarity"
+        if text:
+            extra = " The text query is not used in region search."
+    elif text:
+        out = service.run_text(text, query, weight, k, datasets, findings, diversified)
+        mode, label = ("text", "text match") if query is None else ("combined", "combined score")
+        extra = " " + service.text_short
+    else:
+        out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified)
     if out.status != "ok":
         return ResultView(out.message, pd.DataFrame(columns=TABLE_COLUMNS), [], query)  # refusal or no match
     res, reordered = reports_first_order(out.results) if reports_first else (out.results, False)
     images = [service.display_image(r) for _, r in res.iterrows()]
+    if mode == "region":   # outline the matched region of each exam
+        images = [draw_box(im, cells_to_box(windows[int(r["index_id"])], im.width, im.height, service.image_size,
+                                            service.regions.grid)) for im, (_, r) in zip(images, res.iterrows())]
     dist = res["label"].value_counts()
-    text = (f"**Top-{len(res)} most similar archived exams** · similarity {res['score'].max():.3f} to "
-            f"{res['score'].min():.3f}  \nLabels of the retrieved exams (context for the reader, *not a "
-            "diagnosis*): " + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
+    what = {"image": "most similar archived exams", "region": "archived exams with the most similar region",
+            "text": f"archived exams matching \u201c{escape(text)}\u201d",
+            "combined": f"archived exams most similar to the image and \u201c{escape(text)}\u201d"}[mode]
+    summary = (f"**Top-{len(res)} {what}** · {label} {res['score'].max():.3f} to "
+               f"{res['score'].min():.3f}  \nLabels of the retrieved exams (context for the reader, *not a "
+               "diagnosis*): " + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
     if reordered:
-        text += "  \nExams with a report are listed first; #n is the similarity rank."
-    if out.message:
-        text += f"  \n_{out.message}_"
-    return ResultView(text, res, images, query)
+        summary += "  \nExams with a report are listed first; #n is the rank by score."
+    if out.message or extra:
+        summary += f"  \n_{(out.message + extra).strip()}_"
+    return ResultView(summary, res, images, query, mode=mode, score_label=label)
 
 
 def view_outputs(service: SimiRadService, view: ResultView, heatmaps: bool = False):
@@ -374,7 +483,12 @@ def view_outputs(service: SimiRadService, view: ResultView, heatmaps: bool = Fal
     res = view.results
     if res.empty:
         return view.summary, "", [], pd.DataFrame(columns=TABLE_COLUMNS)
-    cards = render_cards(res, view.images, service.overlays(view) if heatmaps else None)
+    if heatmaps and view.mode != "image":
+        why = ("in region search the matched region is outlined instead" if view.mode == "region"
+               else "they are not shown for text searches")
+        summary = view.summary + f"  \n_Heatmaps explain image-to-image similarity; {why}._"
+        return (summary, *view_outputs(service, ResultView(**{**view.__dict__, "summary": summary}), False)[1:])
+    cards = render_cards(res, view.images, service.overlays(view) if heatmaps else None, view.score_label)
     gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(view.images, res.iterrows())]
     tab = res.assign(score=res["score"].astype("float64").round(4)).reindex(columns=TABLE_COLUMNS, fill_value="")
     return view.summary, cards, gallery_items, tab
@@ -398,13 +512,23 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
         with gr.Row(equal_height=False):
             with gr.Column(scale=4, min_width=380):
                 if examples:
-                    picker = gr.Gallery(value=[(p, lab) for p, lab in examples], columns=min(6, len(examples)),
+                    example_strip = gr.Gallery(value=[(p, lab) for p, lab in examples], columns=min(6, len(examples)),
                                         rows=1, height="auto", allow_preview=False, object_fit="cover", buttons=[],
                                         interactive=False, elem_id="sr-examples",
                                         label="Example queries: held-out exams, not in the archive (select one)")
                 image = gr.Image(type="pil", label="Query image (PNG or JPG)", height=280,
                                  sources=["upload", "clipboard"])
+                with gr.Accordion("Search a region only (optional)", open=False, visible=service.regions is not None):
+                    region_picker = gr.Image(type="pil", interactive=False, height=260, buttons=[], elem_id="sr-picker",
+                                      label="Click two opposite corners of the region on this copy of the query")
+                    region_status = gr.Markdown(REGION_IDLE)
+                    clear_region = gr.Button("Clear region", size="sm", variant="secondary")
                 btn = gr.Button("Find similar exams", variant="primary", size="lg", elem_id="sr-search")
+                text_q = gr.Textbox(label="Text query (optional): alone, or with the image", lines=1, max_lines=3,
+                                    placeholder="e.g. pleural effusion (press Enter to search)",
+                                    info=service.text_note, visible=service.text_encoder is not None)
+                text_w = gr.Slider(0.0, 1.0, value=DEFAULT_WEIGHT, step=0.1, visible=False,
+                                   label="Text weight when combined with an image (0 = image only, 1 = text only)")
                 gr.Markdown("**Filters** (optional, empty = everything)")
                 with gr.Row(elem_id="sr-filters"):
                     datasets = gr.Dropdown(service.source_choices(), value=default_datasets, multiselect=True,
@@ -429,6 +553,7 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
                 with gr.Accordion("Metadata table", open=False, visible=False) as table_box:
                     table = gr.Dataframe(headers=TABLE_COLUMNS, interactive=False, wrap=True)
         view_state = gr.State(None)
+        box_state = gr.State(None)
         with gr.Accordion("About this archive", open=False):
             gr.Markdown(service.describe())
         gr.HTML(f"<footer>{DISCLAIMER.replace('**', '<strong>', 1).replace('**', '</strong>', 1)}</footer>",
@@ -440,12 +565,52 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
         def on_example(evt: gr.SelectData):
             return Image.open(examples[evt.index][0]), None
 
-        def on_search(img, dcm, ds, lb, topk, div, first, show_heat):
+        def picker_view(img, box_state):
+            """The query copy shown in the region picker, with the first corner or the snapped region drawn."""
+            if img is None:
+                return None
+            shown = img.convert("RGB").copy()
+            shown.thumbnail((DISPLAY_SIZE, DISPLAY_SIZE), Image.BICUBIC)
+            f = shown.width / img.width
+            if box_state and box_state.get("box"):
+                cells = box_to_cells(box_state["box"], img.width, img.height, service.image_size)
+                x0, y0, x1, y1 = cells_to_box(cells, img.width, img.height, service.image_size)
+                shown = draw_box(shown, (x0 * f, y0 * f, x1 * f, y1 * f))
+            elif box_state and box_state.get("first"):
+                x, y = box_state["first"]
+                r = max(4, round(shown.width / 60))
+                shown = draw_box(shown, (x * f - r, y * f - r, x * f + r, y * f + r))
+            return shown
+
+        def on_query(img):
+            return picker_view(img, None), None, REGION_IDLE
+
+        def on_pick(img, box_state, evt: gr.SelectData):
+            if img is None:
+                return None, None, REGION_IDLE
+            scale = img.width / picker_view(img, None).width
+            x, y = evt.index[0] * scale, evt.index[1] * scale
+            if not box_state or box_state.get("box") or not box_state.get("first"):
+                state = {"first": (x, y)}
+                return picker_view(img, state), state, "First corner set: click the opposite corner."
+            (x0, y0) = box_state["first"]
+            state = {"box": (min(x0, x), min(y0, y), max(x0, x), max(y0, y))}
+            r0, r1, c0, c1 = box_to_cells(state["box"], img.width, img.height, service.image_size)
+            status = (f"Region selected (outlined; it snaps to a 7 x 7 grid: rows {r0 + 1}-{r1 + 1}, columns "
+                      f"{c0 + 1}-{c1 + 1}). **Find similar exams** now compares this region only.")
+            return picker_view(img, state), state, status
+
+        def on_clear(img):
+            return picker_view(img, None), None, REGION_IDLE
+
+        def on_search(img, dcm, ds, lb, topk, div, first, show_heat, box_state, text, weight):
             query = _read_query(img, dcm)
-            if query is None:
-                raise gr.Error("Upload a query image or a DICOM file first.")
+            text = (text or "").strip()
+            if query is None and not text:
+                raise gr.Error("Upload a query image or a DICOM file, or type a text query.")
             topk = int(min(20, max(1, topk or 5)))
-            view = search_view(service, query, topk, ds, None, lb, div, first)
+            box = box_state.get("box") if (box_state and dcm is None) else None
+            view = search_view(service, query, topk, ds, None, lb, div, first, box, text, weight)
             text, html, items, tab = view_outputs(service, view, show_heat)
             shown = bool(html)
             return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown), view
@@ -456,10 +621,16 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
             return view_outputs(service, view, show_heat)[1]
 
         if examples:
-            picker.select(on_example, None, [image, dicom])
+            example_strip.select(on_example, None, [image, dicom])
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
-        btn.click(on_search, inputs=[image, dicom, datasets, labels, k, diverse, reports_first, heat],
-                  outputs=[summary, cards, gallery, table, viewer, table_box, view_state])
+        search_inputs = [image, dicom, datasets, labels, k, diverse, reports_first, heat, box_state, text_q, text_w]
+        search_outputs = [summary, cards, gallery, table, viewer, table_box, view_state]
+        btn.click(on_search, inputs=search_inputs, outputs=search_outputs)
+        text_q.submit(on_search, inputs=search_inputs, outputs=search_outputs)
+        text_q.change(lambda t: gr.Slider(visible=bool((t or "").strip())), inputs=text_q, outputs=text_w)
+        image.change(on_query, inputs=image, outputs=[region_picker, box_state, region_status])
+        region_picker.select(on_pick, inputs=[image, box_state], outputs=[region_picker, box_state, region_status])
+        clear_region.click(on_clear, inputs=image, outputs=[region_picker, box_state, region_status])
         heat.change(on_heat, inputs=[view_state, heat], outputs=cards)
     return demo
 
@@ -520,7 +691,14 @@ def load_service(cfg: Config, model: str | None = None, index_type: str | None =
         if not guard.matches(index):
             raise SystemExit(f"{d / GUARD_FILE} was calibrated for a different archive than the current index. "
                              "Re-run simirad-calibrate after simirad-index.")
-    return SimiRadService(cfg, index, get_encoder(model, cfg), guard)
+    service = SimiRadService(cfg, index, get_encoder(model, cfg), guard)
+    if region_supported(service.encoder):
+        service.regions = RegionIndex.load(d, index)   # None until `simirad-region-index` has been run
+    if model == "biomedclip":                          # the zero-shot image tower shares BiomedCLIP's text space
+        service.text_encoder = LazyTextEncoder(service.encoder.device)
+        service.text_note = quality_note(cfg.path("results_dir") / "text_search.csv")
+        service.text_short = quality_note(cfg.path("results_dir") / "text_search.csv", short=True)
+    return service
 
 
 def main(argv: list[str] | None = None) -> None:
