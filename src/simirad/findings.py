@@ -174,6 +174,11 @@ def train_head(tr: Split, va: Split, enc: str, hidden: int, wd: float, balance: 
     return head.cpu(), {"val_auc": best, "epochs": best_ep + 1}
 
 
+def unit(x: np.ndarray) -> np.ndarray:
+    """L2-normalized rows (a zero row stays zero)."""
+    return x / np.maximum(np.linalg.norm(x, axis=1, keepdims=True), 1e-12)
+
+
 @torch.no_grad()
 def head_outputs(head: Head, emb: np.ndarray, device: str | None = None) -> tuple[np.ndarray, np.ndarray]:
     dev = device or next(head.parameters()).device
@@ -333,7 +338,7 @@ def build_modes(q: Split, tr: Split, sel: dict, encoders: list[str], params: dic
         if enc != "biomedclip":
             modes[f"visual {enc}"] = q.emb[enc] @ tr.emb[enc].T
         ph = sel[enc]["projection"]["head"]
-        proj = head_outputs(ph, q.emb[enc])[1] @ head_outputs(ph, tr.emb[enc])[1].T
+        proj = unit(head_outputs(ph, q.emb[enc])[1]) @ unit(head_outputs(ph, tr.emb[enc])[1]).T
         modes[f"projected {enc}"] = proj
         w = params[enc]["blend"]
         modes[f"blend visual + projected {enc} ({w:g})"] = (1 - w) * vis_bm + w * proj
@@ -362,7 +367,7 @@ def select_heads(cfg: Config, tr: Split, va: Split, enc: str, device: str, ev: A
     # projection: validation retrieval with the hidden layer
     proj_scores = []
     for r in [r for r in runs if r["hidden"]]:
-        pv, pa = head_outputs(r["head"], va.emb[enc])[1], head_outputs(r["head"], tr.emb[enc])[1]
+        pv, pa = unit(head_outputs(r["head"], va.emb[enc])[1]), unit(head_outputs(r["head"], tr.emb[enc])[1])
         s = pv @ pa.T
         aps = [per_query_metrics(s, va, tr, j)["AP"] for j in range(K)]
         val_map = float(np.mean([a.mean() for a in aps if len(a)]))
@@ -445,8 +450,8 @@ def run(cfg: Config, encoders: list[str], device: str) -> tuple[str, dict]:
     for enc in encoders:
         pv = head_outputs(sel[enc]["classifier"]["head"], va.emb[enc])[0]
         vis = va.emb["biomedclip"] @ tr.emb["biomedclip"].T
-        projv = head_outputs(sel[enc]["projection"]["head"], va.emb[enc])[1] @ \
-            head_outputs(sel[enc]["projection"]["head"], tr.emb[enc])[1].T
+        projv = unit(head_outputs(sel[enc]["projection"]["head"], va.emb[enc])[1]) @ \
+            unit(head_outputs(sel[enc]["projection"]["head"], tr.emb[enc])[1]).T
         params[enc] = {"soft": max(SOFT_WEIGHTS, key=lambda w: val_macro_p(soft_scores(vis, pv, tr.y, w), va, tr)),
                        "blend": max(BLEND_WEIGHTS, key=lambda w: val_macro_p((1 - w) * vis + w * projv, va, tr))}
     val_modes = build_modes(va, tr, sel, encoders, params, ev)
@@ -798,15 +803,148 @@ def measure_costs(cfg: Config, encoders: list[str], workdir: Path) -> str:
             + to_markdown(pd.DataFrame(rows)) + "\n")
 
 
+# ------------------------------------------------------------------------------------------ the public projection
+
+PUBLIC_DIR = Path("data") / "models" / "findings" / "public"
+
+
+def train_public_projection(cfg: Config, device: str, enc: str = "raddino") -> tuple[str, Head]:
+    """The projection the public demo ships: the same grid and selection rule as select_heads (256 hidden units,
+    weight decay and class balancing chosen by validation per-finding mAP), but trained and selected on the PUBLIC
+    sources only (IU X-Ray, NIH, Kermany): nothing learnt from the NLM TB sets is published. Scored once on the public
+    test queries against the public archive, with the app's visual ranking as the baseline."""
+    t0 = time.time()
+    tr, va, te = (load_role(cfg, r, ["biomedclip", enc], PUBLIC) for r in ("archive", "val", "query"))
+    runs = []
+    for wd in (1e-4, 1e-2):
+        for b in (False, True):
+            head, info = train_head(tr, va, enc, 256, wd, balance=b, seed=cfg.seed, device=device)
+            s = unit(head_outputs(head, va.emb[enc])[1]) @ unit(head_outputs(head, tr.emb[enc])[1]).T
+            val_map = float(np.mean([a.mean() for a in (per_query_metrics(s, va, tr, j)["AP"] for j in range(K)) if len(a)]))
+            runs.append({"wd": wd, "balance": b, "head": head, "val_map": val_map, **info})
+            print(f"[public] {enc} wd={wd:g} balance={b}: val per-finding mAP {val_map:.4f} ({info['epochs']} epochs)",
+                  flush=True)
+    best = max(runs, key=lambda r: r["val_map"])
+    d = cfg.root / PUBLIC_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    torch.save({"state": best["head"].state_dict(), "hidden": 256, "dim": len(best["head"].mean), "vocab": VOCAB,
+                "sources": PUBLIC}, d / f"{enc}_projection.pt")
+    (d / f"{enc}.json").write_text(json.dumps({"encoder": enc, "sources": PUBLIC, "hidden": 256, "wd": best["wd"],
+                                               "balance": best["balance"], "val_map": best["val_map"],
+                                               "epochs": best["epochs"],
+                                               "grid": [{k: v for k, v in r.items() if k != "head"} for r in runs]},
+                                              indent=1), encoding="utf-8")
+
+    # the test queries, once: per finding (>= 5 queries) and micro over (query, finding) pairs
+    base = te.emb["biomedclip"] @ tr.emb["biomedclip"].T
+    new = unit(head_outputs(best["head"], te.emb[enc])[1]) @ unit(head_outputs(best["head"], tr.emb[enc])[1]).T
+    pb = {j: per_query_metrics(base, te, tr, j) for j in range(K)}
+    pn = {j: per_query_metrics(new, te, tr, j) for j in range(K)}
+    fe = [j for j in range(K) if len(pb[j]["idx"]) >= 5]
+    groups = np.concatenate([te.patient[pb[j]["idx"]] for j in fe])
+    rows = []
+    for metric, label in (("P", "P@10"), ("AP", "AP"), ("nDCG", "nDCG@10")):
+        b, n = (np.concatenate([x[j][metric] for j in fe]) for x in (pb, pn))
+        rows.append({"metric": label, "app today (visual BiomedCLIP)": fmt(*ci(b, groups, cfg.seed)),
+                     f"projected {enc} (public)": fmt(*ci(n, groups, cfg.seed)),
+                     "difference [95% CI]": fmt(*cluster_bootstrap(n, b, groups, seed=cfg.seed))})
+    pf = []
+    for j in fe:
+        g = te.patient[pb[j]["idx"]]
+        pf.append({"finding": VOCAB[j], "queries": len(g), "P@10 app": f"{pb[j]['P'].mean():.2f}",
+                   "P@10 new": f"{pn[j]['P'].mean():.2f}",
+                   "P@10 diff": fmt(*cluster_bootstrap(pn[j]["P"], pb[j]["P"], g, seed=cfg.seed), digits=2)})
+    src = []
+    for s_ in PUBLIC:
+        sel = [np.isin(te.source[pb[j]["idx"]], [s_]) for j in fe]
+        b = np.concatenate([pb[j]["P"][m] for j, m in zip(fe, sel)])
+        n = np.concatenate([pn[j]["P"][m] for j, m in zip(fe, sel)])
+        g = np.concatenate([te.patient[pb[j]["idx"]][m] for j, m in zip(fe, sel)])
+        if len(b):
+            src.append({"query source": s_, "(query, finding) pairs": len(b), "P@10 app": f"{b.mean():.3f}",
+                        "P@10 new": f"{n.mean():.3f}", "diff [95% CI]": fmt(*cluster_bootstrap(n, b, g, seed=cfg.seed))})
+    md = (f"## Projected {enc} for the public demo (public sources only)\n\n"
+          f"The projection shipped with the public demo is trained on the archive splits of IU X-Ray, NIH ChestX-ray14 and "
+          f"Kermany only, selected on their validation splits (grid: weight decay 1e-4 / 1e-2, with and without class "
+          f"balancing; chosen: weight decay {best['wd']:g}, balancing {best['balance']}, validation per-finding mAP "
+          f"{best['val_map']:.4f}), and scored once on their {len(te)} test queries against the public archive "
+          f"({len(tr)} images). Ranking: cosine in the projection space. 95% intervals resample whole patients. "
+          f"RAD-DINO saw every NIH image in its self-supervised pretraining (no labels).\n\n"
+          + to_markdown(pd.DataFrame(rows)) + "\n\nBy query source (P@10, micro):\n\n" + to_markdown(pd.DataFrame(src))
+          + "\n\nPer finding (P@10):\n\n" + to_markdown(pd.DataFrame(pf))
+          + f"\n\n({time.time() - t0:.0f} s)\n")
+    return md, best["head"]
+
+
+def deployed_check(cfg: Config, sources: list[str], head_path: Path, guard_path: Path, enc: str = "raddino") -> str:
+    """The app's image search as deployed, on the test queries: the image-type check (refused queries count as no
+    hit), then the similarity threshold per archive on the query's best visual match (an archive below it shows
+    nothing), then the ranking: visual BiomedCLIP (same appearance) or projected RAD-DINO (same findings). P@10 for the
+    query's findings, micro over (query, finding) pairs, with 95% patient-clustered intervals."""
+    from .guard import Guard
+
+    guard = Guard.load(guard_path)
+    tr, te = (load_role(cfg, r, ["biomedclip", enc], sources) for r in ("archive", "query"))
+    head = load_head(head_path)
+    vis = te.emb["biomedclip"] @ tr.emb["biomedclip"].T
+    proj = unit(head_outputs(head, te.emb[enc])[1]) @ unit(head_outputs(head, tr.emb[enc])[1]).T
+    type_ok = np.sort(vis, axis=1)[:, -guard.k:].mean(1) >= guard.type_threshold
+    gate = np.zeros_like(vis, dtype=bool)
+    for s_ in np.unique(tr.source):
+        cols = tr.source == s_
+        ok = vis[:, cols].max(1) >= guard.sim_threshold(s_)
+        gate[np.ix_(ok, cols)] = True
+    gate &= type_ok[:, None]
+    gated_q = int(((~gate) & type_ok[:, None]).any(1).sum())
+    modes = {"same appearance (visual BiomedCLIP)": vis, f"same findings (projected {enc})": proj}
+    per = {}
+    for name, sc in modes.items():
+        sc = np.where(gate, sc, -np.inf)
+        per[name] = {j: per_query_metrics(sc, te, tr, j) for j in range(K)}
+    names = list(modes)
+    fe = [j for j in range(K) if len(per[names[0]][j]["idx"]) >= 5]
+    g = np.concatenate([te.patient[per[names[0]][j]["idx"]] for j in fe])
+    b, n = (np.concatenate([per[m][j]["P"] for j in fe]) for m in names)
+    rows = [{"ranking": names[0], "P@10 (guard applied)": fmt(*ci(b, g, cfg.seed)), "difference": ""},
+            {"ranking": names[1], "P@10 (guard applied)": fmt(*ci(n, g, cfg.seed)),
+             "difference": fmt(*cluster_bootstrap(n, b, g, seed=cfg.seed))}]
+    return (f"Test queries: {len(te)}; refused by the image-type check: {int((~type_ok).sum())}; with at least one "
+            f"archive gated by its similarity threshold: {gated_q}. The archive gate is the same for both rankings.\n\n"
+            + to_markdown(pd.DataFrame(rows)) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=None)
     ap.add_argument("--encoders", nargs="+", default=["biomedclip", "raddino", "xrv_chex"])
+    ap.add_argument("--deployed", action="store_true",
+                    help="only check the app's image search as deployed (guard + ranking) -> results/findings_deployed.md")
+    ap.add_argument("--public", action="store_true",
+                    help="only train the public demo's projection (public sources) -> results/findings_public.md")
     ap.add_argument("--costs", action="store_true",
                     help="only measure each encoder's size, speed and ONNX export -> results/findings_costs.md")
     args = ap.parse_args(argv)
     cfg = load_config(args.config)
     set_seed(cfg.seed)
+    if args.deployed:
+        from .index import index_dir
+
+        g = index_dir(cfg, "biomedclip", cfg["app"].get("index_type", "flat")) / "guard.json"
+        md = ("## The app's image search as deployed\n\n" + " ".join(deployed_check.__doc__.split())
+              + "\n\n### Local app (all five sources, head trained on all five)\n\n"
+              + deployed_check(cfg, SOURCES, cfg.root / "data/models/findings/raddino_projection.pt", g))
+        pg = Path(cfg["web"]["bundle_dir"]) / "index" / "guard.json"
+        if pg.exists():
+            md += ("\n### Public demo (IU X-Ray, NIH, Kermany; head trained on them only; the public guard)\n\n"
+                   + deployed_check(cfg, PUBLIC, cfg.root / PUBLIC_DIR / "raddino_projection.pt", pg))
+        (cfg.path("results_dir") / "findings_deployed.md").write_text(md, encoding="utf-8")
+        print(md)
+        return
+    if args.public:
+        md, _ = train_public_projection(cfg, "cuda" if torch.cuda.is_available() else "cpu")
+        (cfg.path("results_dir") / "findings_public.md").write_text(md, encoding="utf-8")
+        print(md)
+        return
     if args.costs:
         md = measure_costs(cfg, args.encoders, Path(cfg["cache"].get("tmp", "D:/cache/tmp")) / "onnx_check")
         (cfg.path("results_dir") / "findings_costs.md").write_text(md, encoding="utf-8")
