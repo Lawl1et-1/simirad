@@ -38,6 +38,7 @@ DATASET_NAMES = {"iu_xray": "IU X-Ray (Open-i)", "nih_cxr14": "NIH ChestX-ray14"
                  "montgomery": "Montgomery TB", "shenzhen": "Shenzhen TB",
                  "chestmnist": "ChestMNIST", "pneumoniamnist": "PneumoniaMNIST",
                  "dermamnist": "DermaMNIST"}
+EXAMPLE_NAMES = {"iu_xray": "IU X-Ray", "kermany": "Kermany (pediatric)"}  # short captions for the example strip
 REPORT_FIELDS = (("indication", "Indication"), ("comparison", "Comparison"), ("findings", "Findings"),
                  ("impression", "Impression"))
 TABLE_COLUMNS = ["rank", "score", "dataset", "institution", "view", "finding_labels", "label", "patient_id",
@@ -99,7 +100,18 @@ CSS = """
   background: var(--background-fill-primary); border-top: 1px solid var(--border-color-primary); }
 #sr-footer strong { color: var(--body-text-color); }
 #sr-search button, button#sr-search { font-size: 1.05rem; }
-#sr-examples .caption-label { font-size: .72rem; }
+#sr-examples, #sr-examples .gallery-container, #sr-examples .grid-wrap { height: auto !important;
+  min-height: 0 !important; max-height: none !important; overflow: visible !important; }
+#sr-examples .grid-container { grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr)) !important;
+  gap: 8px !important; padding-top: 34px !important; align-items: stretch; }
+#sr-examples .gallery-item { height: 100% !important; }
+#sr-examples .thumbnail-item { display: flex; flex-direction: column; justify-content: flex-start;
+  height: 100% !important; aspect-ratio: auto !important; overflow: hidden; }
+#sr-examples .thumbnail-item img { width: 100%; height: auto; aspect-ratio: 1 / 1; object-fit: cover; }
+#sr-examples .caption-label { position: static !important; transform: none !important; max-width: none !important;
+  white-space: normal !important; overflow: visible !important; text-overflow: clip !important; margin: 0 !important;
+  padding: 4px 2px !important; font-size: .74rem; line-height: 1.25; text-align: center; background: none !important;
+  border: none !important; box-shadow: none !important; color: var(--body-text-color) !important; }
 .sr-empty { color: var(--sr-muted); padding: 14px 2px; max-width: 46em; }
 .sr-card { display: flex; gap: 16px; align-items: flex-start; padding: 12px; margin: 0 0 12px;
   border: 1px solid var(--border-color-primary); border-radius: var(--radius-lg); background: var(--background-fill-primary); }
@@ -284,18 +296,33 @@ def _read_query(image, dicom_file) -> Image.Image | None:
     return image if isinstance(image, Image.Image) else Image.fromarray(np.asarray(image))
 
 
+def has_report(row) -> bool:
+    return bool(_text(row, "report")) or any(_text(row, key) for key, _ in REPORT_FIELDS)
+
+
+def reports_first_order(res: pd.DataFrame) -> tuple[pd.DataFrame, bool]:
+    """Stable reorder: exams with a report first, similarity order kept within each group. Returns the
+    reordered results and whether the order changed."""
+    with_report = res.apply(has_report, axis=1).to_numpy(bool) if len(res) else np.zeros(0, bool)
+    order = np.argsort(~with_report, kind="stable")
+    return res.iloc[order], bool((order != np.arange(len(res))).any())
+
+
 def respond(service: SimiRadService, query: Image.Image, k: int, datasets=None, labels=None, findings=None,
-            diversified: bool = True):
-    """(summary markdown, cards html, gallery items, metadata table) for one query."""
+            diversified: bool = True, reports_first: bool = True):
+    """(summary markdown, cards html, gallery items, metadata table) for one query. With `reports_first`, exams
+    that have a report are listed before those without one; each keeps its similarity rank (#n)."""
     out = service.run(query, k=k, datasets=datasets, labels=labels, findings=findings, diversified=diversified)
     if out.status != "ok":
         return out.message, "", [], pd.DataFrame(columns=TABLE_COLUMNS)  # guard refusal or no match: no cards
-    res = out.results
+    res, reordered = reports_first_order(out.results) if reports_first else (out.results, False)
     images = [service.display_image(r) for _, r in res.iterrows()]
     dist = res["label"].value_counts()
     text = (f"**Top-{len(res)} most similar archived exams** · similarity {res['score'].max():.3f} to "
             f"{res['score'].min():.3f}  \nLabels of the retrieved exams (context for the reader, *not a "
             "diagnosis*): " + ", ".join(f"{lab} x{n}" for lab, n in dist.items()))
+    if reordered:
+        text += "  \nExams with a report are listed first; #n is the similarity rank."
     if out.message:
         text += f"  \n_{out.message}_"
     gallery_items = [(im, f"#{r['rank']} {r['score']:.3f} · {r['label']}") for im, (_, r) in zip(images, res.iterrows())]
@@ -308,18 +335,18 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
     """Header, then the working area: query (examples, image, search, filters) on the left, results on the right.
     Secondary information sits in a closed 'About this archive' accordion; the disclaimer is a fixed footer."""
     default_datasets = [d for d in (default_datasets or []) if d in service.datasets]
+    examples = examples or []
     with gr.Blocks(title="SimiRad", analytics_enabled=False) as demo:
         gr.HTML(f"<h1>SimiRad</h1><p>{escape(TAGLINE)}</p>", elem_id="sr-header")
         with gr.Row(equal_height=False):
             with gr.Column(scale=4, min_width=380):
-                image = gr.Image(type="pil", label="Query image (PNG or JPG)", height=300, render=False,
-                                 sources=["upload", "clipboard"])
                 if examples:
-                    gr.Examples(examples=[[p] for p, _ in examples], inputs=[image], label="Example queries",
-                                example_labels=[lab for _, lab in examples], examples_per_page=12)
-                image.render()
-                with gr.Accordion("Use a DICOM file instead (anonymized on read)", open=False):
-                    dicom = gr.File(label="DICOM file", file_types=[".dcm", ".dicom"], type="filepath")
+                    picker = gr.Gallery(value=[(p, lab) for p, lab in examples], columns=min(6, len(examples)),
+                                        rows=1, height="auto", allow_preview=False, object_fit="cover", buttons=[],
+                                        interactive=False, elem_id="sr-examples",
+                                        label="Example queries: held-out exams, not in the archive (select one)")
+                image = gr.Image(type="pil", label="Query image (PNG or JPG)", height=280,
+                                 sources=["upload", "clipboard"])
                 btn = gr.Button("Find similar exams", variant="primary", size="lg", elem_id="sr-search")
                 gr.Markdown("**Filters** (optional, empty = everything)")
                 with gr.Row(elem_id="sr-filters"):
@@ -331,13 +358,17 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
                                   min_width=80)
                 diverse = gr.Checkbox(value=True, label="One result per patient (follow-ups and near-duplicates of a "
                                                         "patient already shown are left out)")
+                reports_first = gr.Checkbox(value=True, label="Exams with a report first (each keeps its similarity "
+                                                              "rank)")
+                with gr.Accordion("Use a DICOM file instead (anonymized on read)", open=False):
+                    dicom = gr.File(label="DICOM file", file_types=[".dcm", ".dicom"], type="filepath")
             with gr.Column(scale=6, min_width=480):
                 summary = gr.Markdown(f"<div class='sr-empty'>{EMPTY_STATE}</div>")
                 cards = gr.HTML()
-                with gr.Accordion("Image viewer (select an image to enlarge)", open=False):
+                with gr.Accordion("Image viewer (select an image to enlarge)", open=False, visible=False) as viewer:
                     gallery = gr.Gallery(columns=5, height=300, object_fit="contain", allow_preview=True,
                                          show_label=False)
-                with gr.Accordion("Metadata table", open=False):
+                with gr.Accordion("Metadata table", open=False, visible=False) as table_box:
                     table = gr.Dataframe(headers=TABLE_COLUMNS, interactive=False, wrap=True)
         with gr.Accordion("About this archive", open=False):
             gr.Markdown(service.describe())
@@ -347,15 +378,23 @@ def build_ui(service: SimiRadService, default_k: int = 5, examples: list[tuple[s
         def on_datasets(ds):
             return gr.Dropdown(choices=service.finding_choices(ds), value=[])
 
-        def on_search(img, dcm, ds, lb, topk, div):
+        def on_example(evt: gr.SelectData):
+            return Image.open(examples[evt.index][0]), None
+
+        def on_search(img, dcm, ds, lb, topk, div, first):
             query = _read_query(img, dcm)
             if query is None:
                 raise gr.Error("Upload a query image or a DICOM file first.")
             topk = int(min(20, max(1, topk or 5)))
-            return respond(service, query, topk, ds, None, lb, div)
+            text, html, items, tab = respond(service, query, topk, ds, None, lb, div, first)
+            shown = bool(html)
+            return text, html, items, tab, gr.Accordion(visible=shown), gr.Accordion(visible=shown)
 
+        if examples:
+            picker.select(on_example, None, [image, dicom])
         datasets.change(on_datasets, inputs=datasets, outputs=labels)
-        btn.click(on_search, inputs=[image, dicom, datasets, labels, k, diverse], outputs=[summary, cards, gallery, table])
+        btn.click(on_search, inputs=[image, dicom, datasets, labels, k, diverse, reports_first],
+                  outputs=[summary, cards, gallery, table, viewer, table_box])
     return demo
 
 
@@ -387,14 +426,15 @@ def write_examples(cfg: Config, service: SimiRadService) -> list[tuple[str, str]
                 img = load_image_file(src)[0] if src and Path(src).exists() else Image.fromarray(q.get_array(int(i)))
                 img.save(p)
             view = _text(q.meta.iloc[int(i)], "view")
-            label = DATASET_NAMES.get(name, name) + (f" ({view})" if view not in ("", "unknown") else "")
+            label = EXAMPLE_NAMES.get(name, DATASET_NAMES.get(name, name)) + (
+                f", {view}" if view not in ("", "unknown") and len(rows) > 1 else "")
             examples.append((str(p), label))
     ood_img, _ = store_paths(cfg.path("store_dir"), "ood_dermoscopy", "test")
     if service.guard is not None and ood_img.exists():  # demonstrates the "unsupported image type" answer
         p = out_dir / "unsupported_dermoscopy_example.png"
         if not p.exists():
             Image.fromarray(np.load(ood_img, mmap_mode="r")[0]).save(p)
-        examples.append((str(p), "unsupported image (guard demo)"))
+        examples.append((str(p), "Unsupported image (guard demo)"))
     return examples
 
 
@@ -429,12 +469,21 @@ def main(argv: list[str] | None = None) -> None:
     args = ap.parse_args(argv)
 
     cfg = load_config(args.config)
+    demo = make_demo(cfg, args.model, args.index_type, use_guard=not args.no_guard)
+    launch(demo, cfg, port=args.port, share=args.share)
+
+
+def make_demo(cfg: Config, model: str | None = None, index_type: str | None = None,
+              use_guard: bool = True) -> gr.Blocks:
     set_seed(cfg.seed)
-    service = load_service(cfg, args.model, args.index_type, use_guard=not args.no_guard)
-    demo = build_ui(service, cfg["app"]["top_k"], write_examples(cfg, service), cfg["app"].get("default_datasets"))
-    demo.launch(server_name=cfg["app"]["server_name"], server_port=args.port or cfg["app"]["server_port"],
-                share=args.share, css=CSS,
-                app_kwargs={"middleware": [Middleware(EnglishUI)]})
+    service = load_service(cfg, model, index_type, use_guard=use_guard)
+    return build_ui(service, cfg["app"]["top_k"], write_examples(cfg, service), cfg["app"].get("default_datasets"))
+
+
+def launch(demo: gr.Blocks, cfg: Config, port: int | None = None, share: bool = False, **kwargs):
+    """Launch with the app's CSS and the English-only middleware (also used by scripts/screenshots.py)."""
+    return demo.launch(server_name=cfg["app"]["server_name"], server_port=port or cfg["app"]["server_port"],
+                       share=share, css=CSS, app_kwargs={"middleware": [Middleware(EnglishUI)]}, **kwargs)
 
 
 if __name__ == "__main__":

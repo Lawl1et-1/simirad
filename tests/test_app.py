@@ -70,3 +70,46 @@ def test_respond_answers_refuses_and_reports(tmp_path):
     noise = Image.fromarray(np.random.default_rng(5).integers(0, 256, (32, 32), dtype=np.uint8))
     summary, cards, gallery, table = respond(service, noise, 16, ["iu_xray"], [])
     assert "Unsupported image type" in summary and cards == "" and gallery == [] and table.empty
+
+
+def test_reports_first_keeps_similarity_order_within_groups():
+    from simirad.app import reports_first_order
+
+    res = _rows().iloc[[1, 0, 2]].reset_index(drop=True)   # ranks 2 (no report), 1 (report), 3 (free text)
+    out, changed = reports_first_order(res)
+    assert changed and list(out["rank"]) == [1, 3, 2]       # reports first; ranks are kept, not renumbered
+    same, changed = reports_first_order(out)
+    assert not changed and list(same["rank"]) == [1, 3, 2]
+
+
+def test_english_ui_middleware_pins_browser_language():
+    import asyncio
+
+    from simirad.app import LOCALE_PIN, EnglishUI
+
+    async def page(scope, receive, send):
+        ctype = b"text/html; charset=utf-8" if scope["path"] == "/" else b"application/json"
+        body = b"<html><head><title>x</title></head></html>" if scope["path"] == "/" else b'{"a": "<head>"}'
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", ctype), (b"content-length", str(len(body)).encode())]})
+        await send({"type": "http.response.body", "body": body[:10], "more_body": True})
+        await send({"type": "http.response.body", "body": body[10:]})
+
+    def get(path):
+        sent = []
+
+        async def send(m):
+            sent.append(m)
+
+        async def receive():
+            return {"type": "http.request"}
+
+        asyncio.run(EnglishUI(page)({"type": "http", "method": "GET", "path": path}, receive, send))
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        length = dict(sent[0]["headers"])[b"content-length"]
+        return body, int(length)
+
+    html, n = get("/")
+    assert html.startswith(b"<html><head>" + LOCALE_PIN) and n == len(html)   # pinned before any other script
+    other, n = get("/config")
+    assert other == b'{"a": "<head>"}' and n == len(other)                  # non-HTML responses untouched
