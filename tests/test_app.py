@@ -1,3 +1,5 @@
+import io
+
 import numpy as np
 import pandas as pd
 from PIL import Image
@@ -89,7 +91,7 @@ def test_reports_first_keeps_similarity_order_within_groups():
 def test_english_ui_middleware_pins_browser_language():
     import asyncio
 
-    from simirad.app import LOCALE_PIN, EnglishUI
+    from simirad.app import LOCALE_PIN, PageSetup, page_script
 
     async def page(scope, receive, send):
         ctype = b"text/html; charset=utf-8" if scope["path"] == "/" else b"application/json"
@@ -99,7 +101,7 @@ def test_english_ui_middleware_pins_browser_language():
         await send({"type": "http.response.body", "body": body[:10], "more_body": True})
         await send({"type": "http.response.body", "body": body[10:]})
 
-    def get(path):
+    def get(path, query=b""):
         sent = []
 
         async def send(m):
@@ -108,7 +110,8 @@ def test_english_ui_middleware_pins_browser_language():
         async def receive():
             return {"type": "http.request"}
 
-        asyncio.run(EnglishUI(page)({"type": "http", "method": "GET", "path": path}, receive, send))
+        asyncio.run(PageSetup(page)({"type": "http", "method": "GET", "path": path, "query_string": query},
+                                    receive, send))
         body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
         length = dict(sent[0]["headers"])[b"content-length"]
         return body, int(length)
@@ -117,6 +120,11 @@ def test_english_ui_middleware_pins_browser_language():
     assert html.startswith(b"<html><head>" + LOCALE_PIN) and n == len(html)   # pinned before any other script
     other, n = get("/config")
     assert other == b'{"a": "<head>"}' and n == len(other)                  # non-HTML responses untouched
+    fr, n = get("/", b"lang=fr&__theme=dark")
+    assert fr.startswith(b"<html><head>" + page_script("fr")) and n == len(fr)
+    assert b"'fr-FR'" in page_script("fr") and b"data-lang','fr'" in page_script("fr")
+    assert page_script("xx") == LOCALE_PIN                                  # unknown language: English
+    assert b"simirad:theme" in LOCALE_PIN and b"lawl1et-1.github.io" in LOCALE_PIN
 
 
 def test_region_mode_ranks_by_the_boxed_region(tmp_path, monkeypatch):
@@ -216,9 +224,107 @@ def test_ui_wiring_examples_load_the_query_and_the_picker_takes_clicks(tmp_path)
     demo = app.build_ui(service, 5, [(str(ex), "Example")])
     comps = {c["id"]: c for c in demo.config["components"]}
     by_elem = {c["props"].get("elem_id"): i for i, c in comps.items() if c.get("props", {}).get("elem_id")}
-    query_id = next(i for i, c in comps.items() if c["props"].get("label") == "Query image (PNG or JPG)")
+    query_id = by_elem["sr-query"]
     selects = {d["targets"][0][0]: d for d in demo.config["dependencies"] if d["targets"][0][1] == "select"}
     assert query_id in selects[by_elem["sr-examples"]]["outputs"]        # picking an example loads the query
     assert by_elem["sr-picker"] in selects[by_elem["sr-picker"]]["outputs"]   # corner clicks redraw the picker
     picker_selects = [d for d in demo.config["dependencies"] if tuple(d["targets"][0]) == (by_elem["sr-picker"], "select")]
     assert len(picker_selects) == 1                                           # no second handler on the picker
+
+
+def test_cards_and_messages_in_french():
+    from simirad.app import render_cards
+
+    imgs = [Image.fromarray(np.zeros((40, 30), np.uint8))] * 3
+    rows = _rows().assign(finding_labels=["effusion; mass", "", ""], view=["frontal", "", ""])
+    html = render_cards(rows, imgs, lang="fr")
+    assert "Pas de compte rendu dans cette source" in html and "<b>Constatations:</b>" in html
+    assert "Anomalies : épanchement pleural; masse" in html and "vue de face" in html
+    assert "alt='Examen retrouvé 1, radiographie thoracique de face, IU X-Ray (Open-i)" in html
+    assert "Mild cardiomegaly" in html and "similarité 0.912" in html     # reports stay as written
+
+
+def test_every_string_exists_in_both_languages_with_the_same_placeholders():
+    import string
+
+    from simirad.i18n import LANGS, STRINGS
+
+    fields = lambda t: sorted(f for _, f, _, _ in string.Formatter().parse(t) if f)  # noqa: E731
+    for key, entry in STRINGS.items():
+        assert set(entry) == set(LANGS), key
+        assert all(entry[lang].strip() for lang in LANGS), key
+        assert fields(entry["en"]) == fields(entry["fr"]), key
+
+
+def test_guard_answers_in_french(tmp_path):
+    from conftest import make_toy_images
+
+    import simirad  # noqa: F401
+    from simirad.app import SimiRadService, respond
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.guard import Guard, best_match_scores, conformal_threshold, index_fingerprint, knn_type_scores
+    from simirad.index import SimiIndex
+
+    enc = ToyEncoder(size=16)
+    images, labels = make_toy_images(n_per_class=30, size=32, seed=0)
+    meta = pd.DataFrame({"item_id": [f"t{i}" for i in range(len(images))], "dataset": "iu_xray", "label": labels,
+                         "report": "", "store": "", "store_row": 0})
+    idx = SimiIndex(enc.dim, model="toy")
+    idx.add(enc.encode(images), meta)
+    val = enc.encode(make_toy_images(n_per_class=40, size=32, seed=7)[0])
+    guard = Guard(model="toy", alpha=0.01, k=5,
+                  type_threshold=conformal_threshold(knn_type_scores(idx, val, 5), 0.01)[0],
+                  sim_thresholds={"iu_xray": conformal_threshold(best_match_scores(idx, val, "iu_xray"), 0.01)[0]},
+                  modalities={"iu_xray": "chest X-ray"}, fingerprint=index_fingerprint(idx))
+    service = SimiRadService(load_config(), idx, enc, guard)
+    service.image_size = 32
+    noise = Image.fromarray(np.random.default_rng(5).integers(0, 256, (32, 32), dtype=np.uint8))
+    summary, cards, _, _ = respond(service, noise, 5, ["iu_xray"], [], lang="fr")
+    assert summary.startswith("**Type d'image non pris en charge.**") and "radiographie thoracique" in summary
+    assert "Garde-fou" in service.describe("fr") and "Établissement" in service.describe("fr")
+
+
+def test_hosted_bundle_loads_without_dataset_files(tmp_path, monkeypatch):
+    """The online demo reads everything from the bundle: index, guard, display JPEGs, examples."""
+    import json
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from conftest import make_toy_images
+
+    import simirad.app as app
+    from simirad.config import load_config
+    from simirad.embed import ToyEncoder
+    from simirad.guard import Guard, index_fingerprint
+    from simirad.index import SimiIndex
+
+    enc = ToyEncoder(size=16)
+    monkeypatch.setattr(app, "get_encoder", lambda model, cfg: enc)
+    images, labels = make_toy_images(n_per_class=4, size=32, seed=0)
+    idx = SimiIndex(enc.dim, model="toy")
+    idx.add(enc.encode(images), pd.DataFrame({"item_id": [f"t{i}" for i in range(len(images))], "dataset": "iu_xray",
+                                              "label": labels, "report": ""}))
+    d = tmp_path / "index"
+    idx.save(d)
+    Guard(model="toy", alpha=0.01, k=3, type_threshold=-1.0, sim_thresholds={"iu_xray": -1.0},
+          modalities={"iu_xray": "chest X-ray"}, fingerprint=index_fingerprint(idx)).save(d / "guard.json")
+    jpegs = []
+    for im in images:
+        buf = io.BytesIO()
+        Image.fromarray(im).convert("RGB").save(buf, "JPEG")
+        jpegs.append(buf.getvalue())
+    (tmp_path / "images").mkdir()
+    pq.write_table(pa.table({"index_id": list(range(len(images))), "jpeg": jpegs}), tmp_path / "images" / "0.parquet")
+    (tmp_path / "examples").mkdir()
+    Image.fromarray(images[0]).save(tmp_path / "examples" / "a.png")
+    (tmp_path / "examples" / "examples.json").write_text(json.dumps([{"file": "a.png", "caption": {"en": "A",
+                                                                                                    "fr": "B"}}]))
+    cfg = load_config()
+    service = app.load_hosted_service(cfg, tmp_path)
+    assert service.hosted and len(service.images_bytes) == len(images)
+    view = app.search_view(service, Image.fromarray(images[1]), 3, diversified=False)
+    assert len(view.images) == 3 and view.images[0].size == (32, 32)
+    assert "Online demo" in service.describe("en") and "Montgomery" in service.describe("en")
+    assert app.hosted_examples(tmp_path) == [(str(tmp_path / "examples" / "a.png"), {"en": "A", "fr": "B"})]
+    assert "not been evaluated" in app._in_lang(service.text_note, "en")
