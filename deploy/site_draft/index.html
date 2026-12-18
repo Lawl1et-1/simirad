@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en" data-lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SimiRad: find similar past chest X-ray exams</title>
+<meta name="description" content="Research demo of content-based retrieval for chest X-rays: the most similar archived exams from several institutions, each shown with its report. Not a medical device.">
+<meta name="color-scheme" content="dark light">
+<script>
+  // Before first paint: the saved language and theme (English and dark by default), or ?lang= / ?theme= in the URL.
+  (function () {
+    var q = new URLSearchParams(location.search), r = document.documentElement, s = {};
+    try { s.lang = localStorage.getItem("simirad-lang"); s.theme = localStorage.getItem("simirad-theme"); } catch (e) {}
+    var lang = q.get("lang") || s.lang || "en", theme = q.get("theme") || s.theme || "dark";
+    r.dataset.lang = lang === "fr" ? "fr" : "en"; r.lang = r.dataset.lang;
+    r.dataset.theme = theme === "light" ? "light" : "dark";
+  })();
+</script>
+<style>
+  :root, html[data-theme="dark"] {
+    --bg: #0f1115; --surface: #161a20; --text: #e6e8eb; --muted: #a8afb8; --line: #2d333b;
+    --link: #ff9a5c; --code-bg: #1b2028; --accent: #ff9a5c; --accent-text: #1a0d05; --focus: #e6e8eb;
+  }
+  html[data-theme="light"] {
+    --bg: #ffffff; --surface: #f6f8fa; --text: #1f2328; --muted: #57606a; --line: #d8dee4;
+    --link: #b33a0a; --code-bg: #f3f4f6; --accent: #b33a0a; --accent-text: #ffffff; --focus: #1f2328;
+  }
+  html[data-lang="fr"] .en, html[data-lang="en"] .fr { display: none !important; }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; scroll-padding-top: 72px; color-scheme: dark; }
+  html[data-theme="light"] { color-scheme: light; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+  a { color: var(--link); text-underline-offset: 2px; }
+  :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 0 24px; }
+  .wide { max-width: 1480px; margin: 0 auto; padding: 0 16px; }
+
+  /* top bar */
+  .bar { position: sticky; top: 0; z-index: 10; background: var(--bg); border-bottom: 1px solid var(--line); }
+  .bar .wrap { max-width: 1480px; display: flex; align-items: center; gap: 20px; min-height: 56px; flex-wrap: wrap; }
+  .brand { font-weight: 700; font-size: 1.1rem; color: var(--text); text-decoration: none; }
+  .nav { display: flex; gap: 18px; flex-wrap: wrap; margin: 0; padding: 0; list-style: none; font-size: .95rem; }
+  .nav a { color: var(--muted); text-decoration: none; }
+  .nav a:hover { color: var(--text); text-decoration: underline; }
+  .controls { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button, .icon-btn { font: inherit; font-size: .9rem; color: var(--text); background: transparent; border: 0;
+                           padding: 6px 12px; cursor: pointer; min-height: 36px; }
+  .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .icon-btn { border: 1px solid var(--line); border-radius: 8px; display: inline-flex; align-items: center; gap: 8px; }
+  .icon-btn svg { width: 18px; height: 18px; }
+  html[data-theme="dark"] .icon-sun, html[data-theme="light"] .icon-moon { display: none; }
+
+  /* content */
+  header.hero { padding: 40px 0 8px; }
+  h1 { font-size: 2.3rem; line-height: 1.15; margin: 0 0 .4rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.45rem; line-height: 1.25; margin: 0 0 .8rem; }
+  h3 { font-size: 1.08rem; line-height: 1.3; margin: 0 0 .4rem; }
+  section { padding: 40px 0 8px; }
+  p, ul, ol { margin: 0 0 1rem; }
+  ul, ol { padding-left: 1.2rem; }
+  li { margin: .3rem 0; }
+  .lede { font-size: 1.15rem; color: var(--muted); max-width: 46em; }
+  .links { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 1.2rem; padding: 0; list-style: none; }
+  .note { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 12px 16px;
+          font-size: .95rem; max-width: 56em; }
+  .demo-head p { color: var(--muted); max-width: 52em; }
+  .demo-frame { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); }
+  .demo-frame iframe { display: block; width: 100%; height: min(980px, 86vh); min-height: 640px; border: 0; }
+  .demo-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 18px; font-size: .9rem;
+               color: var(--muted); margin: 10px 0 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 16px 18px; }
+  .card p { margin: 0; color: var(--muted); font-size: .96rem; }
+  .card h3 { color: var(--text); }
+  figure { margin: 0; }
+  figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+  figcaption { font-size: .85rem; color: var(--muted); margin-top: .5rem; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin: 1.2rem 0; }
+  ol.steps { counter-reset: s; list-style: none; padding: 0; }
+  ol.steps li { counter-increment: s; padding-left: 2.2rem; position: relative; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: .05rem; width: 1.5rem; height: 1.5rem;
+                        border: 1px solid var(--line); border-radius: 50%; font-size: .8rem; display: grid;
+                        place-items: center; color: var(--muted); }
+  table { border-collapse: collapse; width: 100%; font-size: .95rem; margin: .4rem 0 1rem; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  th { font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .scroll { overflow-x: auto; }
+  pre { background: var(--code-bg); border-radius: 8px; padding: 14px 16px; overflow-x: auto; font-size: .88rem;
+        line-height: 1.5; }
+  code { font-family: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+  p code, li code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; font-size: .9em; }
+  footer.site { margin-top: 48px; padding: 20px 0 40px; border-top: 1px solid var(--line); font-size: .88rem;
+                color: var(--muted); }
+  footer.site strong { color: var(--text); }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+             clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  @media (max-width: 720px) {
+    h1 { font-size: 1.9rem; }
+    .nav { order: 3; width: 100%; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 6px; }
+    .demo-frame iframe { height: 80vh; min-height: 560px; }
+  }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+</style>
+</head>
+<body>
+<nav class="bar" aria-label="Site">
+  <div class="wrap">
+    <a class="brand" href="#top">SimiRad</a>
+    <ul class="nav">
+      <li><a href="#demo"><span class="en">Demo</span><span class="fr" lang="fr">Démo</span></a></li>
+      <li><a href="#features"><span class="en">Features</span><span class="fr" lang="fr">Fonctions</span></a></li>
+      <li><a href="#how"><span class="en">How it works</span><span class="fr" lang="fr">Fonctionnement</span></a></li>
+      <li><a href="#results"><span class="en">Results</span><span class="fr" lang="fr">Résultats</span></a></li>
+      <li><a href="#data"><span class="en">Data</span><span class="fr" lang="fr">Données</span></a></li>
+      <li><a href="#run"><span class="en">Run it</span><span class="fr" lang="fr">L'installer</span></a></li>
+    </ul>
+    <div class="controls">
+      <div class="seg" role="group" aria-label="Language / Langue">
+        <button type="button" data-set-lang="en" aria-pressed="true" lang="en">EN</button>
+        <button type="button" data-set-lang="fr" aria-pressed="false" lang="fr">FR</button>
+      </div>
+      <button type="button" class="icon-btn" id="theme-toggle">
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        <span class="en">Light mode</span><span class="fr" lang="fr">Mode clair</span>
+      </button>
+    </div>
+  </div>
+</nav>
+
+<div class="wrap" id="top">
+  <header class="hero">
+    <h1>SimiRad</h1>
+    <p class="lede en">Find similar past chest X-ray exams in a multi-institution archive, each shown with its report.
+      A research demo of content-based image retrieval for radiology.</p>
+    <p class="lede fr" lang="fr">Retrouvez des radiographies thoraciques similaires dans une archive multi-établissements,
+      chacune avec son compte rendu. Une démo de recherche d'images par le contenu pour la radiologie.</p>
+    <ul class="links">
+      <li><a href="https://github.com/Lawl1et-1/simirad"><span class="en">Code on GitHub</span><span class="fr" lang="fr">Code sur GitHub</span></a></li>
+      <li><a href="https://github.com/Lawl1et-1/simirad#readme"><span class="en">README: full results</span><span class="fr" lang="fr">README : résultats complets</span></a></li>
+      <li><a href="https://github.com/Lawl1et-1/simirad/blob/main/DATA.md"><span class="en">Data card: sources, licences</span><span class="fr" lang="fr">Fiche des données : sources, licences</span></a></li>
+    </ul>
+    <p class="note en"><strong>Research prototype, not a medical device.</strong> SimiRad assists a radiologist by showing
+      past cases that look like the current one. It does not diagnose, and every report it shows belongs to another,
+      archived patient.</p>
+    <p class="note fr" lang="fr"><strong>Prototype de recherche, pas un dispositif médical.</strong> SimiRad aide un
+      radiologue en montrant des cas passés qui ressemblent au cas actuel. Il ne pose pas de diagnostic, et chaque compte
+      rendu affiché appartient à un autre patient, archivé.</p>
+  </header>
+</div>
+
+<section id="demo" aria-labelledby="demo-title">
+  <div class="wrap">
+    <div class="demo-head">
+      <h2 id="demo-title"><span class="en">Try it</span><span class="fr" lang="fr">Essayez-le</span></h2>
+      <p class="en">The full app, running on a free Hugging Face CPU with all 14,579 public images from three
+        institutions. After a quiet period the demo sleeps: the first visit can take a minute or two to wake it.
+        Pick an example or upload a chest X-ray, then press <em>Find similar exams</em>.</p>
+      <p class="fr" lang="fr">L'application complète, sur un CPU gratuit de Hugging Face, avec les 14 579 images publiques
+        de trois établissements. Après une période d'inactivité, la démo se met en veille : la première visite peut
+        prendre une à deux minutes. Choisissez un exemple ou déposez une radiographie thoracique, puis appuyez sur
+        <em>Trouver des examens similaires</em>.</p>
+    </div>
+  </div>
+  <div class="wide">
+    <div class="demo-frame">
+      <iframe id="demo-frame" title="SimiRad demo" src="https://lawl1et-1-simirad.hf.space/?lang=en&amp;__theme=dark"
+              allow="clipboard-read; clipboard-write; fullscreen"></iframe>
+    </div>
+    <div class="demo-foot">
+      <span class="en">The demo follows this page's language and theme. Changing the language reloads it.</span>
+      <span class="fr" lang="fr">La démo suit la langue et le thème de cette page. Changer de langue la recharge.</span>
+      <a id="demo-open" href="https://lawl1et-1-simirad.hf.space/?lang=en&amp;__theme=dark" target="_blank" rel="noopener"><span class="en">Open the demo in a new tab</span><span class="fr" lang="fr">Ouvrir la démo dans un nouvel onglet</span></a>
+    </div>
+  </div>
+</section>
+
+<main class="wrap">
+  <section id="features" aria-labelledby="features-title">
+    <h2 id="features-title"><span class="en">What it does</span><span class="fr" lang="fr">Ce qu'il fait</span></h2>
+    <div class="grid">
+      <div class="card">
+        <h3><span class="en">Similar exams, with their reports</span><span class="fr" lang="fr">Des examens similaires, avec leurs comptes rendus</span></h3>
+        <p class="en">A chest X-ray (PNG, JPG or DICOM, anonymized on read) returns the most similar archived exams,
+          each next to its report when the source has one, with institution, view, age, sex and normalized findings.</p>
+        <p class="fr" lang="fr">Une radiographie thoracique (PNG, JPG ou DICOM, anonymisé à la lecture) renvoie les examens
+          archivés les plus similaires, chacun à côté de son compte rendu quand la source en a un, avec établissement,
+          vue, âge, sexe et anomalies normalisées.</p>
+      </div>
+      <div class="card">
+        <h3><span class="en">A guard that knows when to say no</span><span class="fr" lang="fr">Un garde-fou qui sait dire non</span></h3>
+        <p class="en">Images that are not chest X-rays are refused ("Unsupported image type"), and so are queries with
+          no close enough match ("No similar exam found"). Both thresholds are calibrated on held-out validation images.</p>
+        <p class="fr" lang="fr">Les images qui ne sont pas des radiographies thoraciques sont refusées (« Type d'image non
+          pris en charge »), tout comme les requêtes sans correspondance assez proche (« Aucun examen similaire
+          trouvé »). Les deux seuils sont calibrés sur des images de validation mises de côté.</p>
+      </div>
+      <div class="card">
+        <h3><span class="en">Explain, zoom, describe</span><span class="fr" lang="fr">Expliquer, cibler, décrire</span></h3>
+        <p class="en">Heatmaps show which regions drove each match. Region search compares one boxed area. Text search
+          finds exams from a short English description, alone or combined with the image.</p>
+        <p class="fr" lang="fr">Les cartes de similarité montrent les zones à l'origine de chaque correspondance. La
+          recherche par région compare une zone encadrée. La recherche texte trouve des examens à partir d'une courte
+          description en anglais, seule ou combinée à l'image.</p>
+      </div>
+      <div class="card">
+        <h3><span class="en">Filters, one result per patient</span><span class="fr" lang="fr">Filtres, un résultat par patient</span></h3>
+        <p class="en">Optional filters by source and by finding. Follow-ups and near-duplicates of a patient already
+          shown are left out, and exams with a report can be listed first.</p>
+        <p class="fr" lang="fr">Filtres facultatifs par source et par anomalie. Les examens de suivi et quasi-doublons d'un
+          patient déjà affiché sont écartés, et les examens avec compte rendu peuvent passer en premier.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="how" aria-labelledby="how-title">
+    <h2 id="how-title"><span class="en">How it works</span><span class="fr" lang="fr">Fonctionnement</span></h2>
+    <ol class="steps">
+      <li><span class="en">The guard checks that the query looks like a chest X-ray from the archive (mean similarity to its 10 nearest images).</span><span class="fr" lang="fr">Le garde-fou vérifie que la requête ressemble à une radiographie thoracique de l'archive (similarité moyenne avec ses 10 images les plus proches).</span></li>
+      <li><span class="en">BiomedCLIP's image encoder turns the image into a 512-dimensional vector; FAISS finds the closest archived vectors (cosine similarity).</span><span class="fr" lang="fr">L'encodeur d'images de BiomedCLIP transforme l'image en un vecteur de dimension 512 ; FAISS retrouve les vecteurs archivés les plus proches (similarité cosinus).</span></li>
+      <li><span class="en">Matches below their archive's calibrated similarity threshold are hidden, and at most one image per patient is kept.</span><span class="fr" lang="fr">Les correspondances sous le seuil calibré de leur archive sont masquées, et au plus une image par patient est gardée.</span></li>
+      <li><span class="en">Each result is shown as a card: the image, its report, institution, view and normalized findings.</span><span class="fr" lang="fr">Chaque résultat s'affiche sous forme de fiche : l'image, son compte rendu, l'établissement, la vue et les anomalies normalisées.</span></li>
+    </ol>
+    <div class="shots">
+      <figure>
+        <img src="assets/heatmaps.jpg" width="1400" height="900" loading="lazy" alt="Result cards with similarity heatmaps: each archived exam next to the query, warm colours over the lung fields that drove the match.">
+        <figcaption><span class="en">Heatmaps: where hiding part of an image lowers the similarity most. They explain the model, not a finding.</span><span class="fr" lang="fr">Cartes de similarité : où masquer une partie de l'image fait le plus baisser la similarité. Elles expliquent le modèle, pas une anomalie.</span></figcaption>
+      </figure>
+      <figure>
+        <img src="assets/region.jpg" width="1400" height="900" loading="lazy" alt="Region search: a region of the right lung outlined on the query, and the archived exams with the matched region outlined.">
+        <figcaption><span class="en">Region search: one boxed area against the same area of every archived exam.</span><span class="fr" lang="fr">Recherche par région : une zone encadrée comparée à la même zone de chaque examen archivé.</span></figcaption>
+      </figure>
+      <figure>
+        <img src="assets/text.jpg" width="1100" height="760" loading="lazy" alt="Text search for pleural effusion, with the app's notes that text scores are not calibrated and that text search is weak.">
+        <figcaption><span class="en">Text search, with the app's own caveats above the results.</span><span class="fr" lang="fr">Recherche texte, avec les mises en garde de l'application au-dessus des résultats.</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="results" aria-labelledby="results-title">
+    <h2 id="results-title"><span class="en">Key results</span><span class="fr" lang="fr">Résultats clés</span></h2>
+    <p class="en">Measured on held-out test queries; validation splits are used only for calibration and model selection.</p>
+    <p class="fr" lang="fr">Mesurés sur des requêtes de test mises de côté ; les jeux de validation servent seulement à la calibration et au choix des modèles.</p>
+    <div class="scroll">
+    <table>
+      <thead><tr><th><span class="en">Question</span><span class="fr" lang="fr">Question</span></th><th><span class="en">Result</span><span class="fr" lang="fr">Résultat</span></th></tr></thead>
+      <tbody>
+        <tr><td><span class="en">Does it refuse non-chest-X-ray images?</span><span class="fr" lang="fr">Refuse-t-il les images qui ne sont pas des radiographies thoraciques ?</span></td>
+            <td><span class="en">6 unsupported image types, 4,556 images: 0 accepted (AUROC 1.000 for each type). 99.7% to 100% of genuine held-out chest X-rays pass the check.</span><span class="fr" lang="fr">6 types d'images non pris en charge, 4 556 images : 0 acceptée (AUROC 1,000 pour chaque type). 99,7 % à 100 % des vraies radiographies de test passent le contrôle.</span></td></tr>
+        <tr><td><span class="en">Does retrieval hold up in another hospital?</span><span class="fr" lang="fr">La recherche tient-elle dans un autre hôpital ?</span></td>
+            <td><span class="en">For a similar population, mostly: Shenzhen queries in Montgomery's archive lose 0.037 mAP [0.019, 0.056], NIH queries in IU X-Ray 0.036 [0.029, 0.044]. Adult queries in a pediatric archive lose 0.21.</span><span class="fr" lang="fr">Pour une population proche, en grande partie : les requêtes de Shenzhen dans l'archive de Montgomery perdent 0,037 de mAP [0,019 ; 0,056], celles du NIH dans IU X-Ray 0,036 [0,029 ; 0,044]. Des requêtes adultes dans une archive pédiatrique perdent 0,21.</span></td></tr>
+        <tr><td><span class="en">Is a medical encoder better than an ImageNet one?</span><span class="fr" lang="fr">Un encodeur médical fait-il mieux qu'un encodeur ImageNet ?</span></td>
+            <td><span class="en">Yes, modestly: BiomedCLIP 0.548 vs ResNet50 0.518 mean same-institution mAP, with smaller drops across hospitals.</span><span class="fr" lang="fr">Oui, modestement : BiomedCLIP 0,548 contre ResNet50 0,518 de mAP moyenne dans un même établissement, avec des pertes plus faibles d'un hôpital à l'autre.</span></td></tr>
+        <tr><td><span class="en">Do the heatmaps explain the score?</span><span class="fr" lang="fr">Les cartes expliquent-elles le score ?</span></td>
+            <td><span class="en">Hiding the hottest regions lowers the similarity more than hiding random ones in 96% of 160 held-out validation pairs (Grad-CAM failed the same test and is not used).</span><span class="fr" lang="fr">Masquer les zones les plus chaudes fait plus baisser la similarité que masquer des zones au hasard pour 96 % de 160 paires de validation mises de côté (Grad-CAM a échoué au même test et n'est pas utilisé).</span></td></tr>
+        <tr><td><span class="en">Does text search work?</span><span class="fr" lang="fr">La recherche texte fonctionne-t-elle ?</span></td>
+            <td><span class="en">Weakly: mean AP 0.23 vs 0.15 by chance within one source; best for effusion and tuberculosis, at chance for atelectasis, emphysema and nodules.</span><span class="fr" lang="fr">Faiblement : AP moyenne 0,23 contre 0,15 au hasard au sein d'une source ; meilleure pour l'épanchement pleural et la tuberculose, au niveau du hasard pour l'atélectasie, l'emphysème et les nodules.</span></td></tr>
+        <tr><td><span class="en">MedMNIST benchmark</span><span class="fr" lang="fr">Benchmark MedMNIST</span></td>
+            <td><span class="en">Macro P@10 0.623 and mAP 0.548 for BiomedCLIP, vs 0.594 and 0.513 for ResNet50 (chance 0.432).</span><span class="fr" lang="fr">P@10 macro 0,623 et mAP 0,548 pour BiomedCLIP, contre 0,594 et 0,513 pour ResNet50 (hasard 0,432).</span></td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="en">Confidence intervals come from patient-clustered bootstrap resampling. The README has every table.</p>
+    <p class="fr" lang="fr">Les intervalles de confiance viennent d'un bootstrap groupé par patient. Le README contient tous les tableaux.</p>
+  </section>
+
+  <section id="data" aria-labelledby="data-title">
+    <h2 id="data-title"><span class="en">Data and licences</span><span class="fr" lang="fr">Données et licences</span></h2>
+    <div class="scroll">
+    <table>
+      <thead><tr>
+        <th>Source</th>
+        <th><span class="en">Institution</span><span class="fr" lang="fr">Établissement</span></th>
+        <th class="num">Images</th>
+        <th><span class="en">Terms</span><span class="fr" lang="fr">Conditions</span></th>
+        <th><span class="en">Online demo</span><span class="fr" lang="fr">Démo en ligne</span></th>
+      </tr></thead>
+      <tbody>
+        <tr><td>IU X-Ray (Open-i)</td><td>Indiana University, USA</td><td class="num">6,732</td><td>CC BY-NC-ND 4.0</td><td><span class="en">Yes</span><span class="fr" lang="fr">Oui</span></td></tr>
+        <tr><td>NIH ChestX-ray14</td><td>NIH Clinical Center, USA</td><td class="num">3,691</td><td><span class="en">unrestricted, cite</span><span class="fr" lang="fr">sans restriction, citer</span></td><td><span class="en">Yes</span><span class="fr" lang="fr">Oui</span></td></tr>
+        <tr><td><span class="en">Kermany pediatric</span><span class="fr" lang="fr">Kermany pédiatrique</span></td><td><span class="en">Guangzhou Women and Children's Medical Center, China</span><span class="fr" lang="fr">Centre médical pour femmes et enfants de Guangzhou, Chine</span></td><td class="num">4,156</td><td>CC BY 4.0</td><td><span class="en">Yes</span><span class="fr" lang="fr">Oui</span></td></tr>
+        <tr><td>Montgomery TB</td><td><span class="en">Montgomery County TB program, USA</span><span class="fr" lang="fr">Programme TB du comté de Montgomery, États-Unis</span></td><td class="num">101</td><td><span class="en">NLM: no sharing outside a research group</span><span class="fr" lang="fr">NLM : pas de partage hors d'un groupe de recherche</span></td><td><span class="en">No, local app only</span><span class="fr" lang="fr">Non, application locale seulement</span></td></tr>
+        <tr><td>Shenzhen TB</td><td><span class="en">Shenzhen No.3 People's Hospital, China</span><span class="fr" lang="fr">Hôpital populaire n° 3 de Shenzhen, Chine</span></td><td class="num">441</td><td><span class="en">NLM: no sharing outside a research group</span><span class="fr" lang="fr">NLM : pas de partage hors d'un groupe de recherche</span></td><td><span class="en">No, local app only</span><span class="fr" lang="fr">Non, application locale seulement</span></td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="en">The online demo holds every image whose terms allow it: 14,579 of the 15,121 archived images, shown as
+      downscaled copies with attribution. Its guard was recalibrated for that archive. The data card lists citations,
+      checksums, splits, data-quality checks and known biases.</p>
+    <p class="fr" lang="fr">La démo en ligne contient toutes les images dont les conditions le permettent : 14 579 des
+      15 121 images archivées, affichées en copies réduites avec attribution. Son garde-fou a été recalibré pour cette
+      archive. La fiche des données liste les citations, sommes de contrôle, découpages, contrôles de qualité et biais
+      connus.</p>
+  </section>
+
+  <section id="run" aria-labelledby="run-title">
+    <h2 id="run-title"><span class="en">Run it locally</span><span class="fr" lang="fr">L'installer en local</span></h2>
+    <p class="en">Python 3.11. Install a PyTorch build for your hardware first, then:</p>
+    <p class="fr" lang="fr">Python 3.11. Installez d'abord une version de PyTorch adaptée à votre matériel, puis :</p>
+<pre><code>git clone https://github.com/Lawl1et-1/simirad &amp;&amp; cd simirad
+python -m venv .venv &amp;&amp; .venv\Scripts\activate      # Linux/macOS: source .venv/bin/activate
+pip install -e ".[dev]"
+simirad-prepare        # download + verify every source, convert to one schema
+simirad-embed          # BiomedCLIP (and ResNet50 baseline) embeddings
+simirad-index          # one FAISS index over all sources
+simirad-calibrate      # guard thresholds from the validation splits
+simirad-region-index   # optional: patch features for region search
+simirad-app            # http://127.0.0.1:7860  (add ?lang=fr for French)</code></pre>
+    <p class="en">Edit the <code>cache:</code> paths in <code>config.yaml</code> first. <code>simirad-build-space --upload</code> publishes the online demo from the public sources.</p>
+    <p class="fr" lang="fr">Adaptez d'abord les chemins <code>cache:</code> de <code>config.yaml</code>. <code>simirad-build-space --upload</code> publie la démo en ligne à partir des sources publiques.</p>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    <p class="en"><strong>Research prototype, not a medical device.</strong> No regulatory clearance (CE/FDA); not
+      validated for clinical use; must not be used for diagnosis, treatment or triage. Retrieved reports and labels
+      describe other patients, not the query. Do not upload identifiable patient data; indexing a real hospital archive
+      requires ethics approval, a data-protection basis and anonymization.</p>
+    <p class="fr" lang="fr"><strong>Prototype de recherche, pas un dispositif médical.</strong> Aucune autorisation
+      réglementaire (CE/FDA) ; non validé pour un usage clinique ; ne doit pas servir au diagnostic, au traitement ni au
+      tri. Les comptes rendus et étiquettes affichés concernent d'autres patients, pas la requête. N'envoyez pas de
+      données patient identifiables ; indexer une vraie archive hospitalière exige l'accord d'un comité d'éthique, une
+      base légale de protection des données et l'anonymisation.</p>
+    <p class="en">Code under the MIT licence. Image encoder: BiomedCLIP (Microsoft). Images from the sources above, under their own terms.</p>
+    <p class="fr" lang="fr">Code sous licence MIT. Encodeur d'images : BiomedCLIP (Microsoft). Images issues des sources ci-dessus, selon leurs propres conditions.</p>
+  </div>
+</footer>
+
+<script>
+  (function () {
+    var SPACE = "https://lawl1et-1-simirad.hf.space";
+    var root = document.documentElement, frame = document.getElementById("demo-frame"),
+        open = document.getElementById("demo-open"), themeBtn = document.getElementById("theme-toggle");
+    var titles = { en: "SimiRad: find similar past chest X-ray exams",
+                   fr: "SimiRad : retrouver des radiographies thoraciques similaires" };
+    var themeLabels = { en: { dark: "Switch to light mode", light: "Switch to dark mode" },
+                        fr: { dark: "Passer en mode clair", light: "Passer en mode sombre" } };
+    function demoUrl() { return SPACE + "/?lang=" + root.dataset.lang + "&__theme=" + root.dataset.theme; }
+    function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+    function sync() {
+      var lang = root.dataset.lang, theme = root.dataset.theme;
+      document.querySelectorAll("[data-set-lang]").forEach(function (b) {
+        b.setAttribute("aria-pressed", String(b.dataset.setLang === lang));
+      });
+      themeBtn.setAttribute("aria-label", themeLabels[lang][theme]);
+      themeBtn.querySelector(".en").textContent = theme === "dark" ? "Light mode" : "Dark mode";
+      themeBtn.querySelector(".fr").textContent = theme === "dark" ? "Mode clair" : "Mode sombre";
+      document.title = titles[lang];
+      open.href = demoUrl();
+      frame.title = lang === "fr" ? "Démo SimiRad" : "SimiRad demo";
+    }
+    document.querySelectorAll("[data-set-lang]").forEach(function (b) {
+      b.addEventListener("click", function () {
+        if (root.dataset.lang === b.dataset.setLang) return;
+        root.dataset.lang = b.dataset.setLang; root.lang = b.dataset.setLang; save("simirad-lang", root.dataset.lang);
+        frame.src = demoUrl();   // the demo's labels are set when it loads: reload it in the new language
+        sync();
+      });
+    });
+    themeBtn.addEventListener("click", function () {
+      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; save("simirad-theme", root.dataset.theme);
+      try { frame.contentWindow.postMessage({ type: "simirad:theme", theme: root.dataset.theme }, SPACE); } catch (e) {}
+      sync();
+    });
+    if (frame.getAttribute("src") !== demoUrl()) frame.src = demoUrl();
+    sync();
+  })();
+</script>
+</body>
+</html>
