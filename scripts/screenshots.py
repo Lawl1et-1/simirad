@@ -74,6 +74,10 @@ def capture(url: str, query: Path | None, out: Path, tag: str, sources: list[str
             shots.append(out / f"{tag}_main_{size}.png")
             page.screenshot(path=str(shots[-1]))
             _search(page, query, text, region, heatmaps, sources)
+            heads = page.locator(".sr-head").all_inner_texts()
+            print(f"[{tag} {size}] cards:", " | ".join(h.split("·")[-1].strip() for h in heads) or "none")
+            if any(name in h for h in heads for name in ("Montgomery", "Shenzhen")):
+                print(f"[{tag} {size}] WARNING: NLM TB images on screen: do not publish these screenshots")
             page.evaluate("window.scrollTo(0, 0)")
             page.wait_for_timeout(300)
             shots.append(out / f"{tag}_results_{size}.png")
