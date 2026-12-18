@@ -96,25 +96,11 @@ def _strip(ax, groups: list[tuple[str, np.ndarray, str]], threshold_lines: list[
     ax.grid(axis="x", alpha=0.3)
 
 
-def main(argv: list[str] | None = None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--config", default=None)
-    ap.add_argument("--model", default=None, help="default: app.model")
-    ap.add_argument("--index-type", default=None, choices=["flat", "hnsw"], help="default: app.index_type")
-    args = ap.parse_args(argv)
-
-    cfg = load_config(args.config)
-    set_seed(cfg.seed)
-    model = args.model or cfg["app"]["model"]
-    index_type = args.index_type or cfg["app"].get("index_type", cfg["index"]["type"])
-    idir = index_dir(cfg, model, index_type)
-    index = SimiIndex.load(idir)
-    gcfg = cfg["guard"]
-    alpha, k = float(gcfg["alpha"]), int(gcfg["type_check_k"])
-    archives = [d for d in indexed_datasets(cfg) if d["name"] in set(index.meta["dataset"])]
-    results_dir = cfg.path("results_dir")
-
-    # ---------------------------------------------------------------- 1. calibrate on validation splits
+def calibrate_guard(cfg: Config, index: SimiIndex, model: str, archives: list[dict], alpha: float,
+                    k: int) -> tuple[Guard, dict, dict]:
+    """Split-conformal thresholds from the validation splits of `archives` (never the test queries): the
+    image-type threshold and one similarity threshold per archive. Returns (guard, per-archive report,
+    validation scores)."""
     calib, type_thresholds, sim_thresholds, val_scores = {}, {}, {}, {}
     for d in archives:
         name = d["name"]
@@ -138,6 +124,29 @@ def main(argv: list[str] | None = None) -> None:
     guard = Guard(model=model, alpha=alpha, k=k, type_threshold=min(type_thresholds.values()),
                   sim_thresholds=sim_thresholds, modalities={d["name"]: d.get("modality", d["name"]) for d in archives},
                   fingerprint=index_fingerprint(index), calibration=calib)
+    return guard, calib, val_scores
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--model", default=None, help="default: app.model")
+    ap.add_argument("--index-type", default=None, choices=["flat", "hnsw"], help="default: app.index_type")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config)
+    set_seed(cfg.seed)
+    model = args.model or cfg["app"]["model"]
+    index_type = args.index_type or cfg["app"].get("index_type", cfg["index"]["type"])
+    idir = index_dir(cfg, model, index_type)
+    index = SimiIndex.load(idir)
+    gcfg = cfg["guard"]
+    alpha, k = float(gcfg["alpha"]), int(gcfg["type_check_k"])
+    archives = [d for d in indexed_datasets(cfg) if d["name"] in set(index.meta["dataset"])]
+    results_dir = cfg.path("results_dir")
+
+    # ---------------------------------------------------------------- 1. calibrate on validation splits
+    guard, calib, val_scores = calibrate_guard(cfg, index, model, archives, alpha, k)
     guard.save(idir / GUARD_FILE)
     print(f"[calibrate] image-type threshold {guard.type_threshold:.4f} -> {idir / GUARD_FILE}")
 

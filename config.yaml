@@ -169,5 +169,19 @@ app:
   top_k: 5
   default_datasets: []          # source filter pre-selected in the UI; empty = all sources
   example_datasets: [iu_xray, nih_cxr14, kermany]  # example queries (publishable sources only: no NLM TB images)
+  heatmap_grid: 7               # occlusion grid (cells per side) for the similarity heatmaps
+  heatmap_max_results: 0        # 0 = heatmaps for every result; the CPU-only online demo uses 3
+  heatmap_seconds_hint: 30      # shown next to the toggle when heatmap_max_results > 0
+  cpu_threads: 0                # 0 = PyTorch default
+  embed_origins: ["https://lawl1et-1.github.io"]   # pages that may switch the theme of an embedded app
   server_name: 127.0.0.1
   server_port: 7860
+
+# Online demo (simirad-build-space): a public Hugging Face Space + a dataset repo with the public archive.
+deploy:
+  public_sources: [iu_xray, nih_cxr14, kermany]  # licences allow a public non-commercial demo; NLM TB sets do not
+  bundle_dir: D:/cache/simirad_bundle             # where the bundle is written before upload
+  dataset_repo: Lawl1et-1/simirad-archive
+  space_repo: Lawl1et-1/simirad
+  display_size: 512             # longest side of the published display JPEGs
+  jpeg_quality: 85

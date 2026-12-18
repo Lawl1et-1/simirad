@@ -1,0 +1,41 @@
+# SimiRad online demo (Hugging Face Space, free CPU). The archive comes from the dataset repo below.
+seed: 42
+
+paths:
+  store_dir: data/store
+  embedding_dir: data/embeddings
+  index_dir: indexes
+  results_dir: results
+
+embedding:
+  image_size: 224
+  batch_size: 64
+  device: cpu
+  fp16: false
+  models:
+    biomedclip:
+      kind: open_clip
+      name: hf-hub:microsoft/BiomedCLIP-PubMedBERT_256-vit_base_patch16_224
+
+index:
+  type: flat
+
+guard:
+  alpha: 0.01
+  type_check_k: 10
+
+app:
+  model: biomedclip
+  index_type: flat
+  top_k: 5
+  default_datasets: []
+  heatmap_grid: 5               # coarser than the local app (7): occlusion maps cost 25 forward passes each on CPU
+  heatmap_max_results: 3        # heatmaps for the top 3 results only
+  heatmap_seconds_hint: 30
+  cpu_threads: 2                # the free Space has 2 vCPUs
+  embed_origins: ["https://lawl1et-1.github.io"]
+  server_name: 0.0.0.0
+  server_port: 7860
+
+deploy:
+  dataset_repo: Lawl1et-1/simirad-archive
